@@ -1623,7 +1623,7 @@ function App() {
             {tab === "tendik" && <DataTendikTab list={tendikList} lockIdentity={identity.role === "madrasah" ? identity : null} masterList={masterList.data} activeYear={activeYear} />}
             {tab === "pengawas" && identity.role === "kanwil" && <DataPengawasTab list={pengawasList} masterList={masterList.data} activeYear={activeYear} />}
             {tab === "rombel" && <DataRombelTab list={rombelList} lockIdentity={identity.role === "madrasah" ? identity : null} masterList={masterList.data} activeYear={activeYear} />}
-            {tab === "master" && identity.role === "kanwil" && <MasterMadrasahTab masterList={masterList.data} setMasterList={masterList.setData} />}
+            {tab === "master" && identity.role === "kanwil" && <MasterMadrasahTab masterList={masterList.data} setMasterList={masterList.setData} profilList={profilList.data} tahunAjaran={settings.tahunAjaranAktif} />}
             {tab === "analisis" && identity.role === "kanwil" && <AnalisisTab analysis={analysis} settings={settings} ipg={ipg} rekapPenyebab={rekapPenyebab} kompetensiSummary={kompetensiSummary} />}
             {tab === "mapel" && identity.role === "kanwil" && <MapelAnalysisTab mapelAnalysis={mapelAnalysis} rombelData={rombelList.data} guruData={guruList.data} setGuruData={guruList.setData} settings={settings} onUpdateSettings={saveSettings} />}
             {tab === "isian" && <IsianKebutuhanTab mapelAnalysis={mapelAnalysis} rombelData={yearRombel} guruData={yearGuruActive} isianList={isianList.data} setIsianList={isianList.setData} pilihanList={pilihanList.data} setPilihanList={pilihanList.setData} settings={settings} lockIdentity={identity.role === "madrasah" ? identity : null} activeYear={activeYear} />}
@@ -3861,7 +3861,22 @@ function MasterMadrasahForm({ initial, onSave, onCancel }) {
     </div>
   );
 }
-function MasterMadrasahTab({ masterList, setMasterList }) {
+function MasterMadrasahTab({ masterList, setMasterList, profilList = [], tahunAjaran }) {
+  const [exportKab, setExportKab] = useState("");
+  const downloadMasterFormat = () => {
+    const profByNsm = {};
+    profilList.forEach((p) => { if (p.nsm && (p.namaKepala || p.nipKepala)) profByNsm[String(p.nsm).trim()] = p; });
+    const rows = masterList.filter((m) => !exportKab || m.kabkota === exportKab).map((m) => {
+      const pr = profByNsm[String(m.nsm || "").trim()] || {};
+      return { nama_madrasah: m.nama || "", npsn: m.npsn || "", nsm: m.nsm || "", jenjang: m.jenjang || "", kota_kab: m.kabkota || "", nama_kepala: pr.namaKepala || "", nip_kepala: pr.nipKepala || "", alamat: m.alamat || "", naungan: "Kementerian Agama", tahun_ajaran: tahunAjaran || "" };
+    });
+    const ws = XLSX.utils.json_to_sheet(rows, { header: ["nama_madrasah","npsn","nsm","jenjang","kota_kab","nama_kepala","nip_kepala","alamat","naungan","tahun_ajaran"] });
+    ["npsn","nsm","nip_kepala"].forEach((k) => {});
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "master_madrasah");
+    if (!rows.length) { window.alert("Tidak ada madrasah untuk kab/kota tersebut."); return; }
+    XLSX.writeFile(wb, `Master_Madrasah_${exportKab ? exportKab.replace(/\s+/g, "_") : "Semua"}.xlsx`);
+  };
   const [importing, setImporting] = useState(false);
   const [importMsg, setImportMsg] = useState("");
   const [filterKab, setFilterKab] = useState("");
@@ -3959,6 +3974,13 @@ function MasterMadrasahTab({ masterList, setMasterList }) {
             <Icon name="upload" size={14} /> Unggah Master Madrasah (Excel)
             <input type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleFile} />
           </label>
+          <select value={exportKab} onChange={(e) => setExportKab(e.target.value)} className="px-2 py-2 text-sm rounded-lg border border-stone-300 bg-white">
+            <option value="">Semua Kab/Kota</option>
+            {KABKOTA_LIST.map((k) => <option key={k} value={k}>{k}</option>)}
+          </select>
+          <button onClick={downloadMasterFormat} disabled={!masterList.length} className="px-3 py-2 text-sm rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1.5 disabled:opacity-40">
+            <Icon name="download" size={14} /> Unduh Master (format tabel)
+          </button>
           <button onClick={() => setModal("add")} className="px-3 py-2 text-sm rounded-lg bg-[#0B4D3E] text-white hover:bg-[#0d5c4a] flex items-center gap-1.5">
             <Icon name="plus" size={14} /> Tambah Madrasah
           </button>
