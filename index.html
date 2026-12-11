@@ -6224,7 +6224,7 @@ function IsianKebutuhanTab({ mapelAnalysis, rombelData, guruData, isianList, set
       <Card className="p-3 text-xs text-stone-500 flex items-start gap-2">
         <Icon name="info" size={14} className="shrink-0 mt-0.5" />
         <span>Kolom "Guru Ada (EMIS)" hanya pembanding dari Data Guru yang sudah diimpor — <strong>bukan</strong> dasar keputusan.
-        Yang menentukan status kekurangan/kelebihan adalah isian manual (PNS Kemenag + PNS Dinas + PPPK + Non ASN) dan "Kebutuhan Berdasar Madrasah" bila diisi.
+        Yang menentukan status kekurangan/kelebihan adalah isian manual (PNS Kemenag + PNS Dinas + PPPK + Non ASN) dan "Kebutuhan Berdasar Madrasah" bila diisi. Selama isian manual suatu mapel masih kosong, kolom +/- sementara memakai jumlah guru EMIS (bertanda "dari EMIS"), sama seperti di laporan.
         Kalau ada peringatan kuning "Kepala Madrasah" di bawah nama mapel, itu tandanya Kepala Madrasah madrasah ini tercatat EMIS dengan mapel tersebut — karena Kepala Madrasah tidak wajib mengajar (PMA 24/2018), <strong>jangan</strong> beliau ikut dimasukkan ke kotak isian mapel itu kecuali memang masih aktif mengajar sukarela.</span>
       </Card>
 
@@ -6253,7 +6253,8 @@ function IsianKebutuhanTab({ mapelAnalysis, rombelData, guruData, isianList, set
               const d = draft[r.mapel] || {};
               const jml = catTotal(r.mapel, "pnsKemenag") + catTotal(r.mapel, "pnsDinas") + catTotal(r.mapel, "pppk") + catTotal(r.mapel, "nonAsn");
               const kebFinal = d.kebutuhanManual !== "" && d.kebutuhanManual !== undefined ? Number(d.kebutuhanManual) : r.kebutuhan;
-              const selisih = jml - kebFinal;
+              const pakaiEmis = jml === 0;
+              const selisih = (pakaiEmis ? (Number(r.tersedia) || 0) : jml) - kebFinal;
               return (
                 <React.Fragment key={r.mapel}>
                 <tr className="border-t border-stone-100 hover:bg-stone-50/60">
@@ -6278,7 +6279,7 @@ function IsianKebutuhanTab({ mapelAnalysis, rombelData, guruData, isianList, set
                   <td className="px-2 py-1.5 text-right text-stone-600" title="Klik ▶ untuk isi rincian sertifikasi/inpassing">{catTotal(r.mapel, "nonAsn")}</td>
                   <td className="px-2 py-1.5 text-right font-medium text-stone-700">{jml}</td>
                   <td className="px-1 py-1"><input type="number" placeholder={String(r.kebutuhan)} className={inputCls.replace("w-full ", "") + " w-20 text-right"} value={d.kebutuhanManual} onChange={(e) => setField(r.mapel, "kebutuhanManual", e.target.value)} /></td>
-                  <td className={`px-2 py-1.5 text-right font-semibold ${selisih < 0 ? "text-rose-600" : selisih > 0 ? "text-amber-600" : "text-emerald-600"}`}>{selisih > 0 ? "+" : ""}{selisih}</td>
+                  <td className={`px-2 py-1.5 text-right font-semibold ${selisih < 0 ? "text-rose-600" : selisih > 0 ? "text-amber-600" : "text-emerald-600"}`} title={pakaiEmis ? "Isian manual belum diisi — selisih sementara dihitung dari jumlah guru EMIS" : "Selisih dari isian manual"}>{selisih > 0 ? "+" : ""}{selisih}{pakaiEmis && <span className="block text-[9px] font-normal text-stone-400">dari EMIS</span>}</td>
                   <td className="px-1 py-1"><input className={inputCls.replace("w-full ", "") + " w-32"} value={d.catatan} onChange={(e) => setField(r.mapel, "catatan", e.target.value)} /></td>
                   <td className="px-2 py-1.5 text-center">
                     <button onClick={() => { if (window.confirm(`Hapus isian "${r.mapel}" untuk ${current.madrasah}?`)) deleteOne(r.mapel); }} className="text-stone-300 hover:text-rose-600 p-1" title="Hapus isian mapel ini"><Icon name="trash" size={14} /></button>
