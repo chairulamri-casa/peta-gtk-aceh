@@ -4398,6 +4398,7 @@ function DataGuruTab({ list, settings, lockIdentity, masterList, activeYear }) {
 
   return (
     <div className="space-y-4">
+      {!lockIdentity && <KepalaMadrasahMapelPanel guruData={list.data} setGuruData={list.setData} settings={settings} />}
       <div className="flex flex-wrap items-center gap-2 justify-between">
         <div className="flex flex-wrap gap-2 items-center flex-1">
           <div className="relative">
@@ -5636,6 +5637,20 @@ function findKepalaMadrasahDenganMapel(guruData, settings) {
 function KepalaMadrasahMapelPanel({ guruData, setGuruData, settings }) {
   const daftar = useMemo(() => findKepalaMadrasahDenganMapel(guruData, settings), [guruData, settings]);
   const [savedMsg, setSavedMsg] = useState("");
+  // Daftar bisa ribuan baris: disembunyikan dulu, lalu ditampilkan per halaman supaya halaman tetap ringan.
+  const [buka, setBuka] = useState(false);
+  const [mode, setMode] = useState("tidak");
+  const [cari, setCari] = useState("");
+  const [hal, setHal] = useState(1);
+  const PER = 25;
+  const tersaring = useMemo(() => {
+    const q = cari.trim().toLowerCase();
+    return daftar.filter((g) => (mode === "semua" || !g.cocokJenjang) &&
+      (!q || (g.nama || "").toLowerCase().includes(q) || (g.madrasah || "").toLowerCase().includes(q) || (g.mapel || "").toLowerCase().includes(q)));
+  }, [daftar, mode, cari]);
+  const totalHal = Math.max(1, Math.ceil(tersaring.length / PER));
+  const halAktif = Math.min(hal, totalHal);
+  const tampil = tersaring.slice((halAktif - 1) * PER, halAktif * PER);
   if (daftar.length === 0) return null;
   const tidakCocok = daftar.filter((g) => !g.cocokJenjang).length;
 
@@ -5659,13 +5674,25 @@ function KepalaMadrasahMapelPanel({ guruData, setGuruData, settings }) {
       <p className="text-xs text-stone-500 mb-4">
         <Badge tone="bad">{tidakCocok} mapelnya sudah tidak ada di jenjang ini</Badge> — indikasi kuat sudah pindah tugas dan datanya belum dirapikan. {daftar.length - tidakCocok > 0 && <>Sisanya ({daftar.length - tidakCocok}) mapelnya masih ada di jenjang yang sama — periksa dulu apakah beliau memang masih mengajar sukarela sebelum ikut dipindahkan.</>}
       </p>
+      <button onClick={() => setBuka(!buka)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 mb-3">{buka ? "Sembunyikan daftar" : `Tampilkan daftar (${daftar.length})`}</button>
+      {buka && (<>
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        <select className={inputCls + " max-w-xs"} value={mode} onChange={(e) => { setMode(e.target.value); setHal(1); }}>
+          <option value="tidak">Hanya yang mapelnya tidak ada di jenjang ({tidakCocok})</option>
+          <option value="semua">Semua kepala madrasah ({daftar.length})</option>
+        </select>
+        <input className={inputCls + " max-w-xs"} placeholder="Cari nama / madrasah / mapel" value={cari} onChange={(e) => { setCari(e.target.value); setHal(1); }} />
+        <span className="text-xs text-stone-500">{fmtNum(tersaring.length)} data · halaman {halAktif}/{totalHal}</span>
+        <button disabled={halAktif <= 1} onClick={() => setHal(halAktif - 1)} className="px-2.5 py-1.5 text-xs rounded-lg border border-stone-300 disabled:opacity-40">‹ Sebelumnya</button>
+        <button disabled={halAktif >= totalHal} onClick={() => setHal(halAktif + 1)} className="px-2.5 py-1.5 text-xs rounded-lg border border-stone-300 disabled:opacity-40">Berikutnya ›</button>
+      </div>
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-stone-50 text-stone-500 text-xs uppercase">
             <tr><th className="text-left px-3 py-2 font-medium">Nama</th><th className="text-left px-3 py-2 font-medium">Madrasah</th><th className="text-left px-3 py-2 font-medium">Jenjang</th><th className="text-left px-3 py-2 font-medium">Mapel Saat Ini</th><th className="text-left px-3 py-2 font-medium">Status</th><th className="text-right px-3 py-2 font-medium">Aksi</th></tr>
           </thead>
           <tbody>
-            {daftar.map((g) => (
+            {tampil.map((g) => (
               <tr key={g.id} className="border-t border-stone-100">
                 <td className="px-3 py-2 text-stone-700 font-medium">{g.nama}</td>
                 <td className="px-3 py-2 text-stone-600">{g.madrasah}</td>
@@ -5678,6 +5705,7 @@ function KepalaMadrasahMapelPanel({ guruData, setGuruData, settings }) {
           </tbody>
         </table>
       </div>
+      </>)}
       <div className="flex items-center gap-3 mt-4 pt-3 border-t border-stone-100">
         <button onClick={pindahkanSemua} className="px-3 py-2 text-xs rounded-lg bg-amber-700 text-white hover:bg-amber-800">Pindahkan Semua ({daftar.length}) ke Latar Belakang Mapel</button>
         {savedMsg && <span className="text-xs text-emerald-700 flex items-center gap-1"><Icon name="check" size={13} /> {savedMsg}</span>}
@@ -5711,6 +5739,7 @@ function UnmatchedMapelPanel({ guruData, setGuruData, settings, onUpdateSettings
     const target = normalizeMapel(row.mapel, names);
     return names.some((m) => norm(m) === norm(target)) && norm(target) !== norm(row.mapel) ? { ...row, target } : null;
   }).filter(Boolean), [unmatched, settings]);
+  const [semuaUnmatched, setSemuaUnmatched] = useState(false);
   const rapikanOtomatis = () => {
     const peta = new Map(autoFix.map((r) => [r.jenjang + "|" + norm(r.mapel), r.target]));
     const total = autoFix.reduce((a, r) => a + r.count, 0);
@@ -5761,7 +5790,7 @@ function UnmatchedMapelPanel({ guruData, setGuruData, settings, onUpdateSettings
       )}
       <p className="text-xs text-stone-500 mb-4">Nama mata pelajaran ini ada di Data Guru tapi belum ada di tabel JTM (Pengaturan) — guru dengan mapel ini <strong>tidak ikut terhitung</strong> di analisis Kebutuhan per Mapel. Pilih salah satu perbaikan per baris. <strong>Untuk MA:</strong> kalau mapelnya termasuk peminatan (Biologi, Fisika, Kimia, dst), pilih dari grup "Pilihan (Kelas 11-12 saja)" di dropdown — <strong>jangan</strong> pakai "Tambahkan sebagai Mapel Baru" untuk itu, karena itu akan membuatnya jadi mapel wajib di semua kelas MA termasuk Kelas 10.</p>
       <div className="space-y-3">
-        {unmatched.map((row) => {
+        {(semuaUnmatched ? unmatched : unmatched.slice(0, 20)).map((row) => {
           const key = row.jenjang + "|" + norm(row.mapel);
           const options = optionsFor(row.jenjang);
           const groups = Array.from(new Set(options.map((o) => o.group)));
@@ -5785,6 +5814,7 @@ function UnmatchedMapelPanel({ guruData, setGuruData, settings, onUpdateSettings
           );
         })}
       </div>
+      {unmatched.length > 20 && <button onClick={() => setSemuaUnmatched(!semuaUnmatched)} className="mt-3 px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">{semuaUnmatched ? "Tampilkan 20 teratas saja" : `Tampilkan semua (${unmatched.length})`}</button>}
       {savedMsg && <p className="text-xs text-emerald-700 mt-3">{savedMsg}</p>}
     </Card>
   );
@@ -5801,7 +5831,6 @@ function MapelAnalysisTab({ mapelAnalysis, rombelData, guruData, setGuruData, se
   );
   return (
     <div className="space-y-4">
-      <KepalaMadrasahMapelPanel guruData={guruData} setGuruData={setGuruData} settings={settings} />
       <UnmatchedMapelPanel guruData={guruData} setGuruData={setGuruData} settings={settings} onUpdateSettings={onUpdateSettings} />
       <MutasiChecker mapelAnalysis={mapelAnalysis} rombelData={rombelData} settings={settings} />
       <Card className="p-4 flex flex-wrap items-center gap-2">
