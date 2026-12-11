@@ -413,7 +413,7 @@ const MAPEL_ALIAS_RULES = [
   ["ilmu pengetahuan sosial", "Ilmu Pengetahuan Sosial"], ["ips", "Ilmu Pengetahuan Sosial"],
   ["bahasa inggris", "Bahasa Inggris"],
   ["pendidikan jasmani", "PJOK"], ["penjaskes", "PJOK"], ["penjas", "PJOK"], ["pjok", "PJOK"],
-  ["informatika", "Informatika"],
+  ["informatika", "Informatika"], ["teknologi informasi", "Informatika"], ["bk tik", "Informatika"],
   ["seni budaya dan prakarya", "Seni Budaya dan Prakarya"], ["seni dan budaya", "Seni dan Budaya"], ["seni budaya", "Seni Budaya"], ["seni budaya", "Seni dan Budaya"], ["senbud", "Seni dan Budaya"],
   ["sejarah", "Sejarah"]
 ];
@@ -1545,6 +1545,9 @@ const statusLabel = { ideal: "Ideal", kurang: "Kekurangan Guru", lebih: "Kelebih
  * kebutuhan = (jumlah rombel x JTM mapel per minggu) / beban wajib mengajar guru, dibandingkan guru mapel tsb yang tercatat.
  */
 function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanList) {
+  // Kebijakan Bidang: Kepala Madrasah TIDAK dihitung sebagai guru tersedia di kebutuhan per mapel,
+  // walaupun kolom Mapel-nya masih terisi (tugas pokoknya manajerial, bukan mengajar penuh).
+  guruData = (guruData || []).filter((g) => !isKepalaMadrasahTugas(g.tugas));
   isianList = isianList || [];
   pilihanList = pilihanList || [];
   const groupMap = {};
@@ -5652,7 +5655,7 @@ function KepalaMadrasahMapelPanel({ guruData, setGuruData, settings }) {
   return (
     <Card className="p-5 border-amber-200">
       <h3 className="font-semibold mb-1 flex items-center gap-2 text-amber-800 font-display"><Icon name="alert" size={16} /> Kepala Madrasah Masih Tercatat Mengajar Mapel ({daftar.length})</h3>
-      <p className="text-xs text-stone-500 mb-1">Kepala Madrasah tidak wajib mengajar mapel tertentu (PMA 24/2018) — selama kolom Mapel masih terisi, mereka ikut dihitung sebagai <strong>guru tersedia</strong> di analisis kebutuhan, yang bisa membuat kekurangan guru sebenarnya jadi tertutupi.</p>
+      <p className="text-xs text-stone-500 mb-1">Kepala Madrasah tidak wajib mengajar mapel tertentu (PMA 24/2018). Sesuai kebijakan Bidang, Kepala Madrasah <strong>tidak dihitung sebagai guru tersedia</strong> di analisis kebutuhan per mapel, walaupun kolom Mapel masih terisi. Panel ini untuk merapikan datanya: mapel yang tercatat dapat dipindahkan ke Latar Belakang Mapel.</p>
       <p className="text-xs text-stone-500 mb-4">
         <Badge tone="bad">{tidakCocok} mapelnya sudah tidak ada di jenjang ini</Badge> — indikasi kuat sudah pindah tugas dan datanya belum dirapikan. {daftar.length - tidakCocok > 0 && <>Sisanya ({daftar.length - tidakCocok}) mapelnya masih ada di jenjang yang sama — periksa dulu apakah beliau memang masih mengajar sukarela sebelum ikut dipindahkan.</>}
       </p>
