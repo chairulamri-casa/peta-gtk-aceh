@@ -701,8 +701,8 @@ function migrateSettings(loaded) {
     targetIPG: { ...DEFAULT_SETTINGS.targetIPG, ...(loaded.targetIPG || {}) },
     targetKompetensiGuru: loaded.targetKompetensiGuru || "",
     jtmMapel: {
-      MI: isNewFormatJtm("MI", loaded.jtmMapel && loaded.jtmMapel.MI) ? { ...DEFAULT_SETTINGS.jtmMapel.MI, ...loaded.jtmMapel.MI } : DEFAULT_SETTINGS.jtmMapel.MI,
-      MTs: isNewFormatJtm("MTs", loaded.jtmMapel && loaded.jtmMapel.MTs) ? { ...DEFAULT_SETTINGS.jtmMapel.MTs, ...loaded.jtmMapel.MTs } : DEFAULT_SETTINGS.jtmMapel.MTs,
+      MI: buangSeniDobelJenjang(isNewFormatJtm("MI", loaded.jtmMapel && loaded.jtmMapel.MI) ? { ...DEFAULT_SETTINGS.jtmMapel.MI, ...loaded.jtmMapel.MI } : DEFAULT_SETTINGS.jtmMapel.MI),
+      MTs: buangSeniDobelJenjang(isNewFormatJtm("MTs", loaded.jtmMapel && loaded.jtmMapel.MTs) ? { ...DEFAULT_SETTINGS.jtmMapel.MTs, ...loaded.jtmMapel.MTs } : DEFAULT_SETTINGS.jtmMapel.MTs),
       MA: isNewFormatJtm("MA", loaded.jtmMapel && loaded.jtmMapel.MA) ? { ...DEFAULT_SETTINGS.jtmMapel.MA, ...loaded.jtmMapel.MA } : DEFAULT_SETTINGS.jtmMapel.MA
     }
   };
@@ -1544,6 +1544,21 @@ const statusLabel = { ideal: "Ideal", kurang: "Kekurangan Guru", lebih: "Kelebih
  * Analisis kebutuhan guru per madrasah, per jenjang, per mata pelajaran.
  * kebutuhan = (jumlah rombel x JTM mapel per minggu) / beban wajib mengajar guru, dibandingkan guru mapel tsb yang tercatat.
  */
+// Seni dobel: kalau satu tingkat kelas sudah punya "Seni dan Budaya", nama lain untuk mapel yang sama
+// (Seni Budaya dan Prakarya / Seni Budaya — sisa tombol "tambah sebagai mapel baru") dibuang agar jam tidak dihitung dua kali.
+const SENI_DUPLIKAT = ["seni budaya dan prakarya", "seni budaya", "sbdp"];
+function buangSeniDobel(table) {
+  if (!table || !Object.keys(table).some((m) => norm(m) === "seni dan budaya")) return table || {};
+  const out = {};
+  Object.entries(table).forEach(([m, j]) => { if (!SENI_DUPLIKAT.includes(norm(m))) out[m] = j; });
+  return out;
+}
+function buangSeniDobelJenjang(jenjangTable) {
+  const out = {};
+  Object.entries(jenjangTable || {}).forEach(([k, t]) => { out[k] = buangSeniDobel(t); });
+  return out;
+}
+
 function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanList) {
   // Kebijakan Bidang: Kepala Madrasah TIDAK dihitung sebagai guru tersedia di kebutuhan per mapel,
   // walaupun kolom Mapel-nya masih terisi (tugas pokoknya manajerial, bukan mengajar penuh).
@@ -1586,7 +1601,7 @@ function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanLi
     const paiBreakdown = [];
     const guruKelasBreakdown = [];
     Object.entries(g.kelasGroups).forEach(([kelasKey, rombelKelas]) => {
-      const baseTable = jenjangTable[kelasKey] || jenjangTable["_agregat_"] || {};
+      const baseTable = buangSeniDobel(jenjangTable[kelasKey] || jenjangTable["_agregat_"] || {});
       const pilihanForThisKelas = pilihanMap[regKey(g.nsm, g.madrasah, g.kabkota) + "|" + g.jenjang + "|" + kelasKey] || {};
       const table = { ...baseTable, ...pilihanForThisKelas };
       let paiJamThisKelas = 0, paiHadirThisKelas = false;
