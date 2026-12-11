@@ -2055,6 +2055,7 @@ function countGuruGender(guruData, nsm, madrasah, kabkota, jenjang, mapel) {
   const target = regKey(nsm, madrasah, kabkota);
   const names = resolveClusterMapelNames(mapel, jenjang).map(norm);
   guruData.forEach((g) => {
+    if (isKepalaMadrasahTugas(g.tugas)) return; // kebijakan Bidang: kepala madrasah tidak dihitung
     if (regKey(g.nsm, g.madrasah, g.kabkota) === target && g.jenjang === jenjang && names.includes(norm(g.mapel))) {
       if (g.jenisKelamin === "P") pr += 1; else lk += 1;
     }
@@ -6445,7 +6446,8 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
     kebutuhan: acc.kebutuhan + r.kebutuhanFinal, kurang: acc.kurang + r.kurang, lebih: acc.lebih + r.lebih
   }), { jamMgg: 0, totalJam: 0, lk: 0, pr: 0, jlh: 0, kebutuhan: 0, kurang: 0, lebih: 0 });
 
-  const siswaPerKelas = rombelData.filter((r) => regKey(r.nsm, r.madrasah, r.kabkota) === current.key && r.jenjang === current.jenjang && r.kelas);
+  const siswaPerKelas = rombelData.filter((r) => regKey(r.nsm, r.madrasah, r.kabkota) === current.key && r.jenjang === current.jenjang && r.kelas)
+    .slice().sort((a, b) => (parseInt(a.kelas, 10) || 0) - (parseInt(b.kelas, 10) || 0) || String(a.kelas).localeCompare(String(b.kelas)));
   const totalSiswa = rombelData.filter((r) => regKey(r.nsm, r.madrasah, r.kabkota) === current.key && r.jenjang === current.jenjang).reduce((s, r) => s + (Number(r.jumlahSiswa) || 0), 0);
 
   const saveProfil = () => {
