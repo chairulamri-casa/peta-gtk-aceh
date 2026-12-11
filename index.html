@@ -215,6 +215,9 @@ function normalizeJenjang(raw) {
   if (!raw) return "";
   const s = raw.toString().trim();
   if (JENJANG_LIST.includes(s)) return s;
+  // Seragamkan beda huruf besar/kecil dari sumber impor (mis. "MTS" dari EMIS = "MTs").
+  const ci = JENJANG_LIST.find((j) => j.toLowerCase() === s.toLowerCase());
+  if (ci) return ci;
   return JENJANG_FULL_MAP[norm(s)] || s;
 }
 const PENDIDIKAN_LIST = ["SLTA", "D2", "D3", "S1", "S2", "S3"];
@@ -411,7 +414,7 @@ const MAPEL_ALIAS_RULES = [
   ["bahasa inggris", "Bahasa Inggris"],
   ["pendidikan jasmani", "PJOK"], ["penjaskes", "PJOK"], ["penjas", "PJOK"], ["pjok", "PJOK"],
   ["informatika", "Informatika"],
-  ["seni budaya dan prakarya", "Seni Budaya dan Prakarya"], ["seni dan budaya", "Seni dan Budaya"], ["seni budaya", "Seni Budaya"],
+  ["seni budaya dan prakarya", "Seni Budaya dan Prakarya"], ["seni dan budaya", "Seni dan Budaya"], ["seni budaya", "Seni Budaya"], ["seni budaya", "Seni dan Budaya"], ["senbud", "Seni dan Budaya"],
   ["sejarah", "Sejarah"]
 ];
 function normalizeMapel(raw, mapelNamesList) {
@@ -1134,6 +1137,7 @@ function PengawasForm({ initial, onSave, onCancel }) {
         <Field label="Kelompok Binaan">
           <select className={inputCls} value={form.kelompokBinaan} onChange={set("kelompokBinaan")}>{KELOMPOK_BINAAN_LIST.map((k) => <option key={k}>{k}</option>)}</select>
         </Field>
+        <Field label="Tanggal Lahir (boleh kosong — otomatis dari 8 digit awal NIP)"><input type="date" className={inputCls} value={form.tanggalLahir || ""} onChange={set("tanggalLahir")} /></Field>
         <Field label="Wilayah Kerja (Kab/Kota)">
           <select className={inputCls} value={form.kabkota} onChange={set("kabkota")}>{KABKOTA_LIST.map((k) => <option key={k}>{k}</option>)}</select>
         </Field>
@@ -1415,6 +1419,16 @@ function tanggalGenapUsia(tanggalLahir, usiaTahun) {
 // dinonaktifkan admin. Berbeda dari buildProyeksiPensiun yang isinya proyeksi ke DEPAN.
 // Usia pensiun dibedakan sesuai aturan kepegawaian: Guru & Pengawas (jabatan fungsional) = 60 tahun;
 // Tendik (jabatan administrasi/struktural, bukan fungsional guru) = 58 tahun.
+// Tanggal lahir PNS dari NIP 18 digit: 8 digit pertama = yyyymmdd. Dipakai untuk Pengawas yang datanya
+// belum memuat kolom Tanggal Lahir, supaya pensiunnya tetap bisa dihitung otomatis.
+function tglLahirDariNip(nip) {
+  const d = (nip || "").toString().replace(/\D/g, "");
+  if (d.length < 8) return "";
+  const y = +d.slice(0, 4), m = +d.slice(4, 6), dd = +d.slice(6, 8);
+  if (y < 1940 || y > 2010 || m < 1 || m > 12 || dd < 1 || dd > 31) return "";
+  return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+}
+const tglLahirPengawas = (p) => p.tanggalLahir || tglLahirDariNip(p.nip);
 function findSudahLewatUsiaPensiun(guruData, tendikData, pengawasData, settings) {
   const usiaGuru = Number(settings.usiaPensiun) || 60;
   const usiaTendik = Number(settings.usiaPensiunTendik) || 58;
@@ -1431,7 +1445,7 @@ function findSudahLewatUsiaPensiun(guruData, tendikData, pengawasData, settings)
       return { ...g, _jenis: jenis, _usiaPensiun: usiaPensiun, tglPensiun, hariTerlambat };
     })
     .filter(Boolean);
-  return [...proses(guruData, "Guru", usiaGuru), ...proses(tendikData, "Tendik", usiaTendik), ...proses(pengawasData, "Pengawas", usiaGuru)]
+  return [...proses(guruData, "Guru", usiaGuru), ...proses(tendikData, "Tendik", usiaTendik), ...proses(pengawasData.map((p) => (p.tanggalLahir ? p : { ...p, tanggalLahir: tglLahirDariNip(p.nip) })), "Pengawas", usiaGuru)]
     .sort((a, b) => b.hariTerlambat - a.hariTerlambat);
 }
 function buildProyeksiPensiun(guruData, settings, tahunRentang = 10) {  const usiaPensiun = Number(settings.usiaPensiun) || 60;
@@ -1499,7 +1513,8 @@ function buildKebutuhanPengawas(masterList, pengawasList) {
 }
 function buildAnalysis(guruData, rombelData, settings) {
   const map = {};
-  const ensure = (kabkota, jenjang) => {
+  const ensure = (kabkota, jenjangRaw) => {
+    const jenjang = normalizeJenjang(jenjangRaw);
     const key = kabkota + "|" + jenjang;
     if (!map[key]) map[key] = { kabkota, jenjang, guru: 0, siswa: 0, rombel: 0 };
     return map[key];
@@ -2468,7 +2483,7 @@ function App() {
             {tab === "peta" && identity.role === "kanwil" && <PetaTab analysis={analysis} mapelAnalysis={mapelAnalysis} guruData={guruList.data} rombelData={rombelList.data} isianData={isianList.data} pilihanData={pilihanList.data} settings={settings} />}
             {tab === "pensiun" && identity.role === "kanwil" && <ProyeksiPensiunTab guruData={yearGuruActive} settings={settings} activeYear={activeYear} guruList={guruList} tendikList={tendikList} pengawasList={pengawasList} />}
             {tab === "akg" && identity.role === "kanwil" && <AkgTab list={akgList} guruList={guruList.data} tendikList={tendikList.data} pengawasList={pengawasList.data} activeYear={activeYear} />}
-            {tab === "kebutuhanEmis" && identity.role === "kanwil" && <KebutuhanEmisTab guruData={yearGuruActive} masterList={masterList.data} akgData={akgList.data} />}
+            {tab === "kebutuhanEmis" && identity.role === "kanwil" && <KebutuhanEmisTab guruData={yearGuruActive} masterList={masterList.data} akgData={akgList.data} pengawasData={pengawasList.data.filter((r) => (r.tahunAjaran || defaultTahunAjaran()) === activeYear)} settings={settings} />}
             {tab === "cetak" && <CetakTab rombelData={yearRombel} guruData={yearGuruActive} isianList={yearIsian} pilihanList={pilihanList.data} settings={settings} profilList={profilList.data} setProfilList={profilList.setData} lockIdentity={identity.role === "madrasah" ? identity : null} />}
             {tab === "laporan" && identity.role === "kanwil" && <LaporanTab masterList={masterList.data} guruData={yearGuruActive} tendikList={tendikList.data} pengawasList={pengawasList.data} analysis={analysis} mapelAnalysis={mapelAnalysis} ipg={ipg} kompetensiSummary={kompetensiSummary} rekapPenyebab={rekapPenyebab} kebutuhanPengawas={kebutuhanPengawas} settings={settings} activeYear={activeYear} />}
             {tab === "pengaturan" && identity.role === "kanwil" && <PengaturanTab settings={settings} onSave={saveSettings} guruList={guruList} rombelList={rombelList} isianList={isianList} masterList={masterList} profilList={profilList} tendikList={tendikList} pilihanList={pilihanList} pengawasList={pengawasList} siswaInklusiList={siswaInklusiList} setViewYear={setViewYear} />}
@@ -3085,8 +3100,25 @@ function buildKgDataset(results) {
   let sumberMadrasah = false, sumberMapel = false;
   const kelasRows = [];
   let kelasPeriode = "";
+  const pengawasRows = [];
   results.forEach(({ name, rows, error }) => {
     if (error || !rows || !rows.length) return;
+    const cols0 = Object.keys(rows[0]);
+    // File "Kebutuhan Pengawas" (rekap per kab/kota). Rasio EMIS 1:7 seragam semua jenjang.
+    if (cols0.includes("Pengawas Aktif") && cols0.includes("Belum Binaan")) {
+      rows.forEach((r) => {
+        const raw = (r["Kab/Kota"] || "").toString().trim();
+        if (!raw || /total|jumlah/i.test(raw)) return;
+        const pem = Number(r["Pemenuhan (%)"]);
+        pengawasRows.push({
+          kabkota: normalizeKabKota(raw), madrasah: Number(r.Madrasah) || 0, aktif: Number(r["Pengawas Aktif"]) || 0,
+          kebutuhan: Number(r.Kebutuhan) || 0, binaan: Number(r.Binaan) || 0, belumBinaan: Number(r["Belum Binaan"]) || 0,
+          rasioAktual: Number(r["Rasio Aktual"]) || null, pemenuhan: isNaN(pem) ? null : pem / 100,
+          selisih: Number(r.Selisih) || 0, status: (r.Status || "").toString().trim()
+        });
+      });
+      return;
+    }
     const m = name.match(/(\d{4})_(\d{4})-(\d)/);
     const per = m ? `${m[1]}/${m[2]} Semester ${m[3]}` : "";
     const cols = Object.keys(rows[0]);
@@ -3148,7 +3180,7 @@ function buildKgDataset(results) {
     status: r.status || (r.selisih < 0 ? "Kurang" : r.selisih > 0 ? "Surplus" : "Cukup"),
     pemenuhan: r.kebutuhan ? r.tersedia / r.kebutuhan : null
   }));
-  return { rows, periode, sumberMadrasah, sumberMapel, kelasRows, kelasPeriode };
+  return { rows, periode, sumberMadrasah, sumberMapel, kelasRows, kelasPeriode, pengawasRows };
 }
 function kgKelasSum(rows) {
   const s = { n: rows.length, kebutuhan: 0, linier: 0, selisih: 0, kurangBruto: 0, kurang: 0, cukup: 0, surplus: 0 };
@@ -3196,7 +3228,246 @@ function KgKelasTable({ list, label }) {
     </div>
   );
 }
-function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDataset }) {
+/* ===== Kebutuhan Pengawas: EMIS BI vs PETA (dikoreksi pensiun) + proyeksi 3 tahun =====
+   EMIS: rasio 1:7 seragam, jumlah pengawas aktif per snapshot dasbor (bisa berbulan-bulan lalu).
+   PETA: pengawas berstatus Aktif dikurangi yang tanggal genap usia pensiunnya sudah lewat
+   (tanggal lahir dari data, atau dari 8 digit awal NIP), lalu diproyeksikan pensiunnya ke depan. */
+const PGW_RASIO_MODE = {
+  kdj: { label: "KDJ Pendis 3933/2021 (RA & MI 1:10, MTs & MA 1:7)", short: "KDJ 3933" },
+  emis: { label: "Seragam 1:7 (sama dengan dasbor EMIS)", short: "1:7" }
+};
+function buildPengawasProyeksi(masterList, pengawasData, settings, mode, today = new Date()) {
+  const usia = Number(settings.usiaPensiun) || 60;
+  const Y = today.getFullYear();
+  const tahun = [Y + 1, Y + 2, Y + 3];
+  const madAktif = masterList.filter((m) => norm(m.status) !== norm("Non-Aktif"));
+  const pgw = pengawasData.filter((p) => p.statusAktif !== "Non-Aktif").map((p) => {
+    const tl = tglLahirPengawas(p);
+    const tp = tl ? tanggalGenapUsia(tl, usia) : null;
+    const valid = tp && !isNaN(tp.getTime());
+    return { ...p, _tl: valid ? tl : "", _tp: valid ? tp : null, _lewat: !!(valid && tp <= today), _thn: valid ? tp.getFullYear() : null };
+  });
+  const perKab = KABKOTA_LIST.map((kab) => {
+    const mad = madAktif.filter((m) => m.kabkota === kab);
+    const raMi = mad.filter((m) => m.jenjang === "RA" || m.jenjang === "MI").length;
+    const mtsMa = mad.filter((m) => m.jenjang === "MTs" || m.jenjang === "MA").length;
+    const kebutuhan = mode === "kdj" ? Math.ceil(raMi / 10) + Math.ceil(mtsMa / 7) : Math.ceil(mad.length / 7);
+    const list = pgw.filter((p) => p.kabkota === kab);
+    const lewat = list.filter((p) => p._lewat).length;
+    const riil = list.length - lewat;
+    const pensiun = tahun.map((y, i) => list.filter((p) => !p._lewat && p._thn && (i === 0 ? p._thn <= y : p._thn === y)).length);
+    const sisaAkhir = riil - pensiun.reduce((a, b) => a + b, 0);
+    const status = mad.length === 0 ? "-" : riil === 0 ? "Kosong" : kebutuhan && riil / kebutuhan < 0.5 ? "Kritis" : riil < kebutuhan ? "Kurang" : "Cukup";
+    return {
+      kabkota: kab, madrasah: mad.length, raMi, mtsMa, tercatat: list.length, lewat, riil,
+      tanpaTgl: list.filter((p) => !p._tl).length, kebutuhan, selisih: riil - kebutuhan,
+      pensiun, sisaAkhir, selisihAkhir: sisaAkhir - kebutuhan, status,
+      pemenuhan: kebutuhan ? riil / kebutuhan : null
+    };
+  });
+  const daftar = pgw.filter((p) => p._lewat || (p._thn && p._thn <= tahun[2])).sort((a, b) => a._tp - b._tp);
+  // Pengawas wajib PNS: NIP tidak valid atau status bukan PNS = data yang perlu diperbaiki.
+  const perluCek = pgw.filter((p) => !tglLahirDariNip(p.nip) || !/pns/i.test(p.statusKepegawaian || "PNS"));
+  return { perKab, tahun, daftar, usia, tanpaTgl: pgw.filter((p) => !p._tl).length, perluCek };
+}
+const pgwStatusCls = { Kosong: "bg-rose-700 text-white", Kritis: "bg-rose-100 text-rose-800", Kurang: "bg-amber-100 text-amber-800", Cukup: "bg-emerald-100 text-emerald-800", "-": "bg-stone-100 text-stone-500" };
+
+function KgPengawasPanel({ emisRows, emisTanggal, onSaveTanggal, masterList, pengawasData, settings, onGotoImpor }) {
+  const [mode, setMode] = useState("kdj");
+  const [tgl, setTgl] = useState(emisTanggal || "");
+  const [tglMsg, setTglMsg] = useState("");
+  const [showDaftar, setShowDaftar] = useState(false);
+  const pr = useMemo(() => buildPengawasProyeksi(masterList, pengawasData, settings, mode), [masterList, pengawasData, settings, mode]);
+  const emisIdx = useMemo(() => new Map(emisRows.map((r) => [r.kabkota, r])), [emisRows]);
+  const adaEmis = emisRows.length > 0;
+  const [Y1, Y2, Y3] = pr.tahun;
+
+  const rowsAll = pr.perKab.filter((r) => r.madrasah > 0 || r.tercatat > 0 || emisIdx.has(r.kabkota))
+    .map((r) => ({ ...r, emis: emisIdx.get(r.kabkota) || null }))
+    .sort((a, b) => a.selisih - b.selisih || a.kabkota.localeCompare(b.kabkota));
+  const sum = (f) => rowsAll.reduce((a, r) => a + (f(r) || 0), 0);
+  const tot = {
+    madrasah: sum((r) => r.madrasah), tercatat: sum((r) => r.tercatat), lewat: sum((r) => r.lewat), riil: sum((r) => r.riil),
+    kebutuhan: sum((r) => r.kebutuhan), kurangKini: sum((r) => Math.max(0, -r.selisih)), kurangAkhir: sum((r) => Math.max(0, -r.selisihAkhir)),
+    pensiun: [0, 1, 2].map((i) => sum((r) => r.pensiun[i])),
+    eMad: sum((r) => r.emis && r.emis.madrasah), eAktif: sum((r) => r.emis && r.emis.aktif), eKeb: sum((r) => r.emis && r.emis.kebutuhan),
+    eBelum: sum((r) => r.emis && r.emis.belumBinaan), eKurang: sum((r) => r.emis && Math.max(0, -r.emis.selisih))
+  };
+  const kosong = rowsAll.filter((r) => r.status === "Kosong");
+  const akanKosong = rowsAll.filter((r) => r.riil > 0 && r.sisaAkhir <= 0 && r.madrasah > 0);
+  const emisLebih = rowsAll.filter((r) => r.emis && r.emis.aktif > r.riil);
+  const sgn = (v) => (v > 0 ? "+" : "") + fmtNum(v);
+  const tone = (v) => (v < 0 ? "text-rose-700" : v > 0 ? "text-emerald-700" : "text-stone-600");
+
+  const exportPgw = () => exportData(rowsAll, "Kebutuhan_Pengawas_EMIS_vs_PETA.xlsx", (r) => ({
+    "Kab/Kota": r.kabkota,
+    "Madrasah (EMIS)": r.emis ? r.emis.madrasah : "", "Pengawas Aktif (EMIS)": r.emis ? r.emis.aktif : "", "Kebutuhan 1:7 (EMIS)": r.emis ? r.emis.kebutuhan : "",
+    "Selisih (EMIS)": r.emis ? r.emis.selisih : "", "Belum Binaan (EMIS)": r.emis ? r.emis.belumBinaan : "",
+    "Madrasah (PETA)": r.madrasah, "RA & MI": r.raMi, "MTs & MA": r.mtsMa,
+    "Pengawas Tercatat Aktif (PETA)": r.tercatat, "Sudah Lewat Usia Pensiun": r.lewat, "Pengawas Riil": r.riil,
+    [`Kebutuhan (${PGW_RASIO_MODE[mode].short})`]: r.kebutuhan, "Selisih Saat Ini": r.selisih,
+    [`Pensiun s.d. ${Y1}`]: r.pensiun[0], [`Pensiun ${Y2}`]: r.pensiun[1], [`Pensiun ${Y3}`]: r.pensiun[2],
+    [`Sisa Pengawas Akhir ${Y3}`]: r.sisaAkhir, [`Selisih Akhir ${Y3} (tanpa pengangkatan)`]: r.selisihAkhir,
+    "Tanpa Tanggal Lahir/NIP": r.tanpaTgl, Status: r.status
+  }));
+
+  return (
+    <>
+      <Card className="p-4">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-end">
+          <Field label="Rasio kebutuhan (data madrasah PETA)">
+            <select className={inputCls} value={mode} onChange={(e) => setMode(e.target.value)}>
+              {Object.entries(PGW_RASIO_MODE).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+            </select>
+          </Field>
+          <Field label='Tanggal data EMIS ("Data dihitung pada")'>
+            <div className="flex gap-2">
+              <input type="date" className={inputCls} value={tgl} onChange={(e) => setTgl(e.target.value)} disabled={!adaEmis} />
+              <button disabled={!adaEmis || !tgl} onClick={async () => { try { await onSaveTanggal(tgl); setTglMsg("Tersimpan"); } catch (e) { setTglMsg("Gagal: " + e.message); } setTimeout(() => setTglMsg(""), 3000); }}
+                className="px-3 py-2 text-sm rounded-lg border border-stone-300 hover:bg-stone-50 disabled:opacity-40 shrink-0">Simpan</button>
+            </div>
+            {tglMsg && <p className="text-[11px] text-stone-500 mt-1">{tglMsg}</p>}
+          </Field>
+          <div className="flex gap-2 lg:justify-end">
+            {!adaEmis && <button onClick={onGotoImpor} className="px-3 py-2 text-sm rounded-lg bg-[#0B4D3E] text-white">Impor Data EMIS Pengawas</button>}
+            <button onClick={exportPgw} className="px-3 py-2 text-sm rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1.5"><Icon name="sheet" size={14} /> Export</button>
+          </div>
+        </div>
+        {adaEmis && emisTanggal && (() => {
+          const hari = Math.floor((new Date() - new Date(emisTanggal)) / 86400000);
+          return hari > 30 ? <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2 mt-3">Data EMIS dihitung {new Date(emisTanggal).toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}, sudah <strong>{fmtNum(hari)} hari</strong> lalu. Pensiun dan mutasi setelah tanggal itu belum tercermin di angka EMIS.</p> : null;
+        })()}
+      </Card>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <StatCard label="Pengawas Aktif" value={`${fmtNum(tot.riil)}`} sub={adaEmis ? `PETA riil · EMIS mencatat ${fmtNum(tot.eAktif)}` : `PETA riil (${fmtNum(tot.tercatat)} tercatat aktif)`} icon="users" accent="#0B4D3E" />
+        <StatCard label={`Kebutuhan (${PGW_RASIO_MODE[mode].short})`} value={fmtNum(tot.kebutuhan)} sub={adaEmis ? `${fmtNum(tot.madrasah)} madrasah PETA · EMIS ${fmtNum(tot.eKeb)} (${fmtNum(tot.eMad)} madrasah)` : `${fmtNum(tot.madrasah)} madrasah PETA`} icon="check" accent="#0E7490" />
+        <StatCard label="Kekurangan Saat Ini" value={"−" + fmtNum(tot.kurangKini)} sub={`pemenuhan ${fmtPct(tot.kebutuhan ? tot.riil / tot.kebutuhan : null)}${adaEmis ? ` · EMIS −${fmtNum(tot.eKurang)}` : ""}`} icon="trendDown" accent="#B91C1C" />
+        <StatCard label={`Proyeksi Akhir ${Y3}`} value={"−" + fmtNum(tot.kurangAkhir)} sub={`${fmtNum(tot.pensiun[0] + tot.pensiun[1] + tot.pensiun[2])} pengawas pensiun s.d. ${Y3}, tanpa pengangkatan baru`} icon="chart" accent="#B8860B" />
+      </div>
+
+      {(kosong.length > 0 || akanKosong.length > 0) && (
+        <Card className="p-5 border-rose-300 bg-rose-50/50">
+          <h3 className="font-semibold font-display text-rose-800 flex items-center gap-2 mb-1"><Icon name="alert" size={16} /> Kab/Kota Tanpa Pengawas</h3>
+          {kosong.length > 0 && <p className="text-sm text-stone-700"><strong>Saat ini kosong:</strong> {kosong.map((r) => `${r.kabkota} (${fmtNum(r.madrasah)} madrasah)`).join(", ")}. Pembinaan, penilaian kinerja kepala madrasah, dan pendampingan akreditasi di wilayah ini tidak berjalan tanpa penugasan sementara.</p>}
+          {akanKosong.length > 0 && <p className="text-sm text-stone-700 mt-1"><strong>Akan kosong s.d. {Y3}</strong> bila tidak ada pengangkatan: {akanKosong.map((r) => `${r.kabkota} (${r.riil} pengawas, semuanya pensiun)`).join(", ")}.</p>}
+        </Card>
+      )}
+
+      {emisLebih.length > 0 && (
+        <Card className="p-5 border-amber-300 bg-amber-50/40">
+          <h3 className="font-semibold font-display mb-1">Angka EMIS Belum Mencerminkan Kondisi Terkini</h3>
+          <p className="text-sm text-stone-700">Di {emisLebih.length} kab/kota, EMIS mencatat pengawas aktif lebih banyak dari pengawas riil di PETA: {emisLebih.map((r) => `${r.kabkota} (EMIS ${r.emis.aktif}, PETA ${r.riil})`).join("; ")}.</p>
+          <p className="text-xs text-stone-500 mt-1">Penyebab umumnya: pengawas sudah pensiun atau mutasi setelah tanggal hitung EMIS, atau Data Pengawas PETA belum lengkap. Cocokkan dengan kepegawaian Kankemenag sebelum dipakai untuk usulan formasi.</p>
+        </Card>
+      )}
+
+      <Card className="p-5">
+        <h3 className="font-semibold font-display mb-1">Per Kabupaten/Kota <span className="text-xs font-normal text-stone-400">(urut kekurangan terbesar)</span></h3>
+        <p className="text-xs text-stone-500 mb-3">Pengawas riil = berstatus Aktif di PETA dikurangi yang sudah genap usia pensiun ({pr.usia} tahun). Tanggal lahir diambil dari data; bila kosong, dari 8 digit awal NIP. Kebutuhan dihitung dari madrasah aktif di PETA dengan rasio yang dipilih.</p>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-stone-50 text-stone-500 uppercase text-[10px]">
+              <tr>
+                <th className={thCls} rowSpan={2}>Kab/Kota</th>
+                <th className="px-2 py-1 text-center font-medium border-l border-stone-200" colSpan={4}>EMIS (1:7)</th>
+                <th className="px-2 py-1 text-center font-medium border-l border-stone-200" colSpan={6}>PETA saat ini</th>
+                <th className="px-2 py-1 text-center font-medium border-l border-stone-200" colSpan={5}>Proyeksi pensiun</th>
+                <th className={thCls + " border-l border-stone-200"} rowSpan={2}>Status</th>
+              </tr>
+              <tr>
+                <th className={thR + " border-l border-stone-200"}>Madrasah</th><th className={thR}>Pengawas</th><th className={thR}>Selisih</th><th className={thR}>Blm Binaan</th>
+                <th className={thR + " border-l border-stone-200"}>Madrasah</th><th className={thR}>Tercatat</th><th className={thR}>Lewat Pensiun</th><th className={thR}>Riil</th><th className={thR}>Kebutuhan</th><th className={thR}>Selisih</th>
+                <th className={thR + " border-l border-stone-200"}>s.d. {Y1}</th><th className={thR}>{Y2}</th><th className={thR}>{Y3}</th><th className={thR}>Sisa</th><th className={thR}>Selisih {Y3}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rowsAll.map((r) => (
+                <tr key={r.kabkota} className={`border-t border-stone-100 ${r.status === "Kosong" ? "bg-rose-50" : ""}`}>
+                  <td className="px-3 py-1.5 font-medium text-stone-700 whitespace-nowrap">{r.kabkota}</td>
+                  <td className="px-3 py-1.5 text-right text-stone-500 border-l border-stone-100">{r.emis ? fmtNum(r.emis.madrasah) : "-"}</td>
+                  <td className="px-3 py-1.5 text-right text-stone-500">{r.emis ? fmtNum(r.emis.aktif) : "-"}</td>
+                  <td className={`px-3 py-1.5 text-right ${r.emis ? tone(r.emis.selisih) : "text-stone-400"}`}>{r.emis ? sgn(r.emis.selisih) : "-"}</td>
+                  <td className="px-3 py-1.5 text-right text-stone-500">{r.emis ? fmtNum(r.emis.belumBinaan) : "-"}</td>
+                  <td className="px-3 py-1.5 text-right text-stone-600 border-l border-stone-100">{fmtNum(r.madrasah)}</td>
+                  <td className="px-3 py-1.5 text-right text-stone-600">{fmtNum(r.tercatat)}</td>
+                  <td className={`px-3 py-1.5 text-right ${r.lewat ? "text-rose-700 font-semibold" : "text-stone-400"}`}>{r.lewat || "-"}</td>
+                  <td className="px-3 py-1.5 text-right font-semibold text-stone-800">{fmtNum(r.riil)}</td>
+                  <td className="px-3 py-1.5 text-right text-stone-600">{fmtNum(r.kebutuhan)}</td>
+                  <td className={`px-3 py-1.5 text-right font-semibold ${tone(r.selisih)}`}>{sgn(r.selisih)}</td>
+                  <td className="px-3 py-1.5 text-right text-stone-600 border-l border-stone-100">{r.pensiun[0] || "-"}</td>
+                  <td className="px-3 py-1.5 text-right text-stone-600">{r.pensiun[1] || "-"}</td>
+                  <td className="px-3 py-1.5 text-right text-stone-600">{r.pensiun[2] || "-"}</td>
+                  <td className="px-3 py-1.5 text-right text-stone-700">{fmtNum(r.sisaAkhir)}</td>
+                  <td className={`px-3 py-1.5 text-right font-semibold ${tone(r.selisihAkhir)}`}>{sgn(r.selisihAkhir)}</td>
+                  <td className="px-3 py-1.5 border-l border-stone-100"><span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${pgwStatusCls[r.status]}`}>{r.status}</span></td>
+                </tr>
+              ))}
+              <tr className="border-t-2 border-stone-300 bg-stone-50 font-semibold">
+                <td className="px-3 py-1.5">Aceh</td>
+                <td className="px-3 py-1.5 text-right border-l border-stone-100">{adaEmis ? fmtNum(tot.eMad) : "-"}</td>
+                <td className="px-3 py-1.5 text-right">{adaEmis ? fmtNum(tot.eAktif) : "-"}</td>
+                <td className="px-3 py-1.5 text-right text-rose-700">{adaEmis ? "−" + fmtNum(tot.eKurang) : "-"}</td>
+                <td className="px-3 py-1.5 text-right">{adaEmis ? fmtNum(tot.eBelum) : "-"}</td>
+                <td className="px-3 py-1.5 text-right border-l border-stone-100">{fmtNum(tot.madrasah)}</td>
+                <td className="px-3 py-1.5 text-right">{fmtNum(tot.tercatat)}</td>
+                <td className="px-3 py-1.5 text-right text-rose-700">{tot.lewat || "-"}</td>
+                <td className="px-3 py-1.5 text-right">{fmtNum(tot.riil)}</td>
+                <td className="px-3 py-1.5 text-right">{fmtNum(tot.kebutuhan)}</td>
+                <td className="px-3 py-1.5 text-right text-rose-700">−{fmtNum(tot.kurangKini)}</td>
+                <td className="px-3 py-1.5 text-right border-l border-stone-100">{fmtNum(tot.pensiun[0])}</td>
+                <td className="px-3 py-1.5 text-right">{fmtNum(tot.pensiun[1])}</td>
+                <td className="px-3 py-1.5 text-right">{fmtNum(tot.pensiun[2])}</td>
+                <td className="px-3 py-1.5 text-right">{fmtNum(tot.riil - tot.pensiun[0] - tot.pensiun[1] - tot.pensiun[2])}</td>
+                <td className="px-3 py-1.5 text-right text-rose-700">−{fmtNum(tot.kurangAkhir)}</td>
+                <td className="px-3 py-1.5 border-l border-stone-100"></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p className="text-[11px] text-stone-400 mt-2">Total kekurangan menjumlahkan kab/kota yang kurang saja; surplus di satu kab/kota tidak menutup kekurangan kab/kota lain. "s.d. {Y1}" termasuk sisa tahun {Y1 - 1}.{pr.tanpaTgl > 0 ? ` ${pr.tanpaTgl} pengawas tidak punya tanggal lahir maupun NIP yang valid, sehingga tidak ikut proyeksi.` : ""}</p>
+      </Card>
+
+      {pr.perluCek.length > 0 && (
+        <Card className="p-5 border-amber-300 bg-amber-50/40">
+          <h3 className="font-semibold font-display mb-1">Data Pengawas Perlu Diperbaiki ({pr.perluCek.length})</h3>
+          <p className="text-xs text-stone-600 mb-2">Pengawas wajib berstatus PNS dengan NIP 18 digit. Data berikut NIP-nya tidak valid atau status kepegawaiannya bukan PNS. Perbaiki di menu Data Pengawas supaya perhitungan pensiunnya akurat.</p>
+          <ul className="text-xs text-stone-700 list-disc ml-5 space-y-0.5">
+            {pr.perluCek.map((p) => <li key={p.id}>{p.nama} — {p.kabkota} · NIP: {p.nip || "(kosong)"} · {p.statusKepegawaian || "-"}</li>)}
+          </ul>
+        </Card>
+      )}
+
+      <Card className="p-5">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-semibold font-display">Pengawas Sudah/Akan Pensiun s.d. {Y3} ({fmtNum(pr.daftar.length)})</h3>
+          <button onClick={() => setShowDaftar(!showDaftar)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">{showDaftar ? "Sembunyikan" : "Tampilkan"}</button>
+        </div>
+        <p className="text-xs text-stone-500 mt-1">Untuk internal bidang. Yang sudah lewat usia pensiun bisa dinonaktifkan dari menu Proyeksi Pensiun.</p>
+        {showDaftar && (
+          <div className="overflow-x-auto mt-3">
+            <table className="w-full text-xs">
+              <thead className="bg-stone-50 text-stone-500 uppercase text-[10px]"><tr><th className={thCls}>Nama</th><th className={thCls}>Kab/Kota</th><th className={thCls}>Kelompok Binaan</th><th className={thCls}>Genap Usia Pensiun</th><th className={thCls}>Keterangan</th></tr></thead>
+              <tbody>
+                {pr.daftar.map((p) => (
+                  <tr key={p.id} className="border-t border-stone-100">
+                    <td className="px-3 py-1.5 text-stone-700">{p.nama}</td>
+                    <td className="px-3 py-1.5 text-stone-600">{p.kabkota}</td>
+                    <td className="px-3 py-1.5 text-stone-600">{p.kelompokBinaan}</td>
+                    <td className="px-3 py-1.5 text-stone-600">{p._tp.toLocaleDateString("id-ID")}</td>
+                    <td className="px-3 py-1.5">{p._lewat ? <span className="text-rose-700 font-medium">Sudah lewat, masih tercatat aktif</span> : <span className="text-stone-500">Pensiun {p._thn}</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </>
+  );
+}
+
+function KebutuhanEmisTab({ guruData, masterList, akgData, pengawasData = [], settings = {}, initialSub, initialDataset }) {
   const [dataset, setDataset] = useState(initialDataset || null);
   const [loading, setLoading] = useState(!initialDataset);
   const [loadError, setLoadError] = useState("");
@@ -3360,7 +3631,7 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
     parseKgFiles(files, async (results) => {
       try {
         const ds = buildKgDataset(results);
-        if (!ds.rows.length && !ds.kelasRows.length) throw new Error("Tidak ada baris madrasah yang terbaca. Pastikan file berasal dari menu Kebutuhan Guru Negeri (Faktual) atau Kebutuhan Guru Kelas.");
+        if (!ds.rows.length && !ds.kelasRows.length && !ds.pengawasRows.length) throw new Error("Tidak ada baris yang terbaca. Pastikan file berasal dari menu Kebutuhan Guru Negeri (Faktual), Kebutuhan Guru Kelas, atau Kebutuhan Pengawas.");
         const prev = dataset || {};
         const now = new Date().toISOString();
         const payload = { ...prev, sumber: "EMIS GTK › Business Intelligence (Kebutuhan Guru Negeri Faktual 24 JP/guru; Kebutuhan Guru Kelas)", diimporOleh: currentIdentityLabel || "Admin Kanwil" };
@@ -3375,12 +3646,16 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
           Object.assign(payload, { kelasRows: ds.kelasRows, kelasPeriode: ds.kelasPeriode, kelasDiimporPada: now });
           pesan.push(`${fmtNum(ds.kelasRows.length)} MI & RA (guru kelas, ${ds.kelasPeriode || "periode tidak terbaca"})`);
         }
+        if (ds.pengawasRows.length) {
+          Object.assign(payload, { pengawasRows: ds.pengawasRows, pengawasDiimporPada: now });
+          pesan.push(`${fmtNum(ds.pengawasRows.length)} kab/kota (kebutuhan pengawas)`);
+        }
         if (!payload.rows) payload.rows = [];
         if (!payload.diimporPada) payload.diimporPada = now;
         await supabaseSetSingle(KG_EMIS_KEY, payload);
         setDataset(payload);
         setImportMsg("Berhasil tersimpan: " + pesan.join("; ") + ".");
-        setSub(ds.rows.length ? "ringkasan" : "kelas");
+        setSub(ds.rows.length ? "ringkasan" : ds.kelasRows.length ? "kelas" : "pengawas");
       } catch (err) { setImportMsg("Gagal impor: " + err.message); }
       finally { setBusy(false); }
     });
@@ -3397,7 +3672,7 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
 
   if (loading) return <Card className="p-8 text-center text-sm text-stone-500"><Icon name="loader" size={20} className="animate-spin mx-auto mb-2" />Memuat data kebutuhan guru EMIS...</Card>;
 
-  const SUBS = [["ringkasan", "Ringkasan"], ["mapel", "Per Mapel"], ["madrasah", "Per Madrasah"], ["kelas", "Guru Kelas MI/RA"], ["prioritas", "Prioritas (× AKG)"], ["banding", "Bandingkan PETA"], ["impor", "Impor Data"]];
+  const SUBS = [["ringkasan", "Ringkasan"], ["mapel", "Per Mapel"], ["madrasah", "Per Madrasah"], ["kelas", "Guru Kelas MI/RA"], ["prioritas", "Prioritas (× AKG)"], ["banding", "Bandingkan PETA"], ["pengawas", "Pengawas"], ["impor", "Impor Data"]];
   const filterBar = (
     <div className="grid grid-cols-2 lg:grid-cols-6 gap-2">
       <select className={inputCls} value={fKab} onChange={(e) => setFKab(e.target.value)}><option value="">Semua Kab/Kota</option>{KABKOTA_LIST.map((k) => <option key={k}>{k}</option>)}</select>
@@ -3437,9 +3712,11 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-xl font-semibold font-display">{sub === "kelas" ? "Kebutuhan Guru Kelas MI & RA (Negeri dan Swasta)" : "Kebutuhan Guru Mapel Madrasah Negeri"} — Versi EMIS GTK</h2>
+        <h2 className="text-xl font-semibold font-display">{sub === "pengawas" ? "Kebutuhan Pengawas Madrasah" : sub === "kelas" ? "Kebutuhan Guru Kelas MI & RA (Negeri dan Swasta)" : "Kebutuhan Guru Mapel Madrasah Negeri"} — Versi EMIS GTK</h2>
         <p className="text-xs text-stone-500">
-          {sub === "kelas"
+          {sub === "pengawas"
+            ? <>Membandingkan dasbor EMIS (rasio 1:7) dengan Data Pengawas PETA yang dikoreksi otomatis untuk pensiun, plus proyeksi 3 tahun ke depan.</>
+            : sub === "kelas"
             ? <>{dataset && dataset.kelasPeriode ? <>Periode <strong>{dataset.kelasPeriode}</strong> · </> : null}Kebutuhan = 1 guru kelas per rombel. Guru tersedia = guru kelas linier (sertifikasi/ijazah guru kelas).</>
             : <>{dataset ? <>Periode <strong>{dataset.periode || "-"}</strong> · diimpor {new Date(dataset.diimporPada).toLocaleDateString("id-ID")} · </> : null}Rumus EMIS: kebutuhan = pembulatan ke atas (rombel × JP kurikulum ÷ 24). Guru tersedia = linier + non linier.</>}
         </p>
@@ -3451,7 +3728,7 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
       </div>
 
       {loadError && sub !== "impor" && <Card className="p-4 text-sm text-rose-700 bg-rose-50 border-rose-200">Gagal memuat data: {loadError}</Card>}
-      {!rows.length && sub !== "impor" && !(sub === "kelas" && kelasRows.length) && !loadError && (
+      {!rows.length && sub !== "impor" && sub !== "pengawas" && !(sub === "kelas" && kelasRows.length) && !loadError && (
         <Card className="p-6 text-center">
           <p className="text-sm text-stone-600 mb-3">Belum ada data kebutuhan guru dari EMIS. Impor dua file unduhan menu Kebutuhan Guru Negeri (Faktual).</p>
           <button onClick={() => setSub("impor")} className="px-4 py-2 text-sm rounded-lg bg-[#0B4D3E] text-white">Buka Impor Data</button>
@@ -3467,6 +3744,7 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
             <li>Klik tab <strong>Madrasah</strong>, lalu Unduh › <strong>Excel Tampilan Aktif</strong>.</li>
             <li>Pilih <strong>kedua file sekaligus</strong> di bawah ini (tahan Ctrl saat memilih).</li>
             <li>Opsional — <strong>Guru Kelas MI/RA</strong>: Business Intelligence › <strong>Kebutuhan Guru Kelas</strong> › unduh data per madrasah, lalu impor di sini juga (boleh terpisah).</li>
+            <li>Opsional — <strong>Pengawas</strong>: Business Intelligence › <strong>Kebutuhan Pengawas</strong> › unduh Excel rekap per kab/kota, lalu impor di sini. Catat juga tanggal "Data dihitung pada" di dasbor itu.</li>
           </ol>
           <p className="text-[11px] text-stone-400 mb-3">Setiap jenis data hanya mengganti data sejenis: impor guru kelas tidak menghapus data guru mapel, dan sebaliknya.{dataset && dataset.kelasRows ? ` Data guru kelas saat ini: ${fmtNum(dataset.kelasRows.length)} lembaga (${dataset.kelasPeriode || "-"}).` : ""}</p>
           <label className={`inline-flex items-center gap-2 px-4 py-2 text-sm rounded-lg ${busy ? "bg-stone-300 text-stone-500" : "bg-[#0B4D3E] text-white hover:bg-[#0d5c4a] cursor-pointer"}`}>
@@ -3477,7 +3755,13 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
         </Card>
       )}
 
-      {rows.length > 0 && sub !== "impor" && sub !== "kelas" && <Card className="p-4">{filterBar}</Card>}
+      {rows.length > 0 && sub !== "impor" && sub !== "kelas" && sub !== "pengawas" && <Card className="p-4">{filterBar}</Card>}
+
+      {sub === "pengawas" && (
+        <KgPengawasPanel emisRows={(dataset && dataset.pengawasRows) || []} emisTanggal={(dataset && dataset.pengawasTanggal) || ""}
+          onSaveTanggal={async (t) => { const payload = { ...(dataset || {}), pengawasTanggal: t }; await supabaseSetSingle(KG_EMIS_KEY, payload); setDataset(payload); }}
+          masterList={masterList} pengawasData={pengawasData} settings={settings} onGotoImpor={() => setSub("impor")} />
+      )}
 
       {rows.length > 0 && sub === "ringkasan" && (
         <>
@@ -4302,6 +4586,7 @@ function DataPengawasTab({ list, masterList, activeYear }) {
               nip: String(r.NIP || r.nip || ""),
               nama: findColumnValue(r, ["Nama", "NAMA"]).toString().trim(),
               pangkat: findColumnValue(r, ["Pangkat", "Pangkat/Golongan", "Pangkat Golongan", "Golongan"]).toString().trim(),
+              tanggalLahir: parseExcelDateToISO(findColumnValue(r, ["Tanggal Lahir", "TGL LAHIR", "Tgl Lahir"])) || "",
               jenisKelamin: (r["Jenis Kelamin"] || "L").toString().toUpperCase().startsWith("P") ? "P" : "L",
               kelompokBinaan, kabkota: normalizeKabKota(kabkotaRaw),
               noSK: findColumnValue(r, ["No. SK", "No SK", "Nomor SK"]).toString().trim(), tanggalSK: r["Tanggal SK"] || "",
@@ -4332,7 +4617,7 @@ function DataPengawasTab({ list, masterList, activeYear }) {
   };
 
   const downloadPengawasTemplate = () => {
-    const ws = XLSX.utils.json_to_sheet([{ NIP: "", Nama: "", "Jenis Kelamin": "L", "Kelompok Binaan": "RA & MI", "Kab/Kota": KABKOTA_LIST[0], "No. SK": "", "Tanggal SK": "", "Status Kepegawaian": "PNS", "Pendidikan Terakhir": "S1", Jurusan: "", "Tahun Ajaran": "" }]);
+    const ws = XLSX.utils.json_to_sheet([{ NIP: "", Nama: "", "Tanggal Lahir": "", "Jenis Kelamin": "L", "Kelompok Binaan": "RA & MI", "Kab/Kota": KABKOTA_LIST[0], "No. SK": "", "Tanggal SK": "", "Status Kepegawaian": "PNS", "Pendidikan Terakhir": "S1", Jurusan: "", "Tahun Ajaran": "" }]);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template");
     XLSX.writeFile(wb, "Template_Data_Pengawas.xlsx");
@@ -5337,7 +5622,10 @@ function findKepalaMadrasahDenganMapel(guruData, settings) {
     .filter((g) => isKepalaMadrasahTugas(g.tugas) && g.mapel && g.statusAktif !== "Non-Aktif")
     .map((g) => {
       const names = MAPEL_JENJANG_LIST.includes(g.jenjang) ? validGuruMapelNames(settings, g.jenjang) : [];
-      const cocokJenjang = names.some((m) => norm(m) === norm(g.mapel));
+      // Nama mapel dari EMIS sering berbeda tulis (mis. "Ilmu Pengetahuan Alam (IPA)", "Al-Quran Hadis"):
+      // cocokkan lewat alias. RA memakai guru kelas, jadi "Guru Kelas RA" dianggap masih sesuai jenjang.
+      const mapelNorm = normalizeMapel(g.mapel, names);
+      const cocokJenjang = names.some((m) => norm(m) === norm(mapelNorm)) || (g.jenjang === "RA" && /guru kelas/i.test(g.mapel || ""));
       return { ...g, cocokJenjang };
     })
     .sort((a, b) => (a.cocokJenjang === b.cocokJenjang ? a.nama.localeCompare(b.nama) : a.cocokJenjang ? 1 : -1));
@@ -5414,6 +5702,20 @@ function UnmatchedMapelPanel({ guruData, setGuruData, settings, onUpdateSettings
   const unmatched = useMemo(() => findUnmatchedMapel(guruData, settings), [guruData, settings]);
   const [merge, setMerge] = useState({});
   const [savedMsg, setSavedMsg] = useState("");
+  // Nama yang bisa dirapikan otomatis lewat alias (mis. "Ilmu Pengetahuan Alam (IPA)" -> "Ilmu Pengetahuan Alam").
+  const autoFix = useMemo(() => unmatched.map((row) => {
+    const names = validGuruMapelNames(settings, row.jenjang);
+    const target = normalizeMapel(row.mapel, names);
+    return names.some((m) => norm(m) === norm(target)) && norm(target) !== norm(row.mapel) ? { ...row, target } : null;
+  }).filter(Boolean), [unmatched, settings]);
+  const rapikanOtomatis = () => {
+    const peta = new Map(autoFix.map((r) => [r.jenjang + "|" + norm(r.mapel), r.target]));
+    const total = autoFix.reduce((a, r) => a + r.count, 0);
+    if (!window.confirm(`Samakan otomatis ${autoFix.length} nama mapel (${total} guru) ke nama baku di tabel JTM? Contoh: "${autoFix[0].mapel}" menjadi "${autoFix[0].target}".`)) return;
+    setGuruData(guruData.map((g) => { const t = peta.get(g.jenjang + "|" + norm(g.mapel)); return t ? { ...g, mapel: t } : g; }));
+    setSavedMsg(`${total} guru dirapikan: ${autoFix.length} nama mapel disamakan ke nama baku.`);
+    setTimeout(() => setSavedMsg(""), 6000);
+  };
   if (unmatched.length === 0) return null;
 
   // Untuk MA, sertakan juga katalog resmi Mapel Pilihan Kelas 11-12 (Biologi, Fisika, Kimia, dst)
@@ -5448,6 +5750,12 @@ function UnmatchedMapelPanel({ guruData, setGuruData, settings, onUpdateSettings
   return (
     <Card className="p-5 border-amber-200">
       <h3 className="font-semibold mb-1 flex items-center gap-2 text-amber-800 font-display"><Icon name="alert" size={16} /> Mapel Belum Cocok ({unmatched.length})</h3>
+      {autoFix.length > 0 && (
+        <div className="mb-3 p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-emerald-900"><strong>{autoFix.length} nama mapel ({fmtNum(autoFix.reduce((a, r) => a + r.count, 0))} guru)</strong> hanya beda penulisan dan bisa disamakan otomatis, mis. "{autoFix[0].mapel}" → "{autoFix[0].target}".</p>
+          <button onClick={rapikanOtomatis} className="px-3 py-1.5 text-xs rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 shrink-0">Rapikan Otomatis</button>
+        </div>
+      )}
       <p className="text-xs text-stone-500 mb-4">Nama mata pelajaran ini ada di Data Guru tapi belum ada di tabel JTM (Pengaturan) — guru dengan mapel ini <strong>tidak ikut terhitung</strong> di analisis Kebutuhan per Mapel. Pilih salah satu perbaikan per baris. <strong>Untuk MA:</strong> kalau mapelnya termasuk peminatan (Biologi, Fisika, Kimia, dst), pilih dari grup "Pilihan (Kelas 11-12 saja)" di dropdown — <strong>jangan</strong> pakai "Tambahkan sebagai Mapel Baru" untuk itu, karena itu akan membuatnya jadi mapel wajib di semua kelas MA termasuk Kelas 10.</p>
       <div className="space-y-3">
         {unmatched.map((row) => {
