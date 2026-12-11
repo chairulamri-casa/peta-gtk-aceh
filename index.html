@@ -3021,6 +3021,32 @@ function AkgTab({ list, guruList, tendikList, pengawasList, activeYear, initialS
 const KG_EMIS_KEY = "kebutuhan_emis";
 const kgNormNama = (s) => (s || "").toString().toLowerCase().replace(/\s+/g, " ").trim();
 const kgStatusTone = { Kurang: "bad", Cukup: "good", Surplus: "warn" };
+// Kunci pencocokan nama madrasah antar-sumber (EMIS BI, AKG, PETA): seragamkan "MIN 08"="MIN 8",
+// abaikan kata "KOTA" dan nama kab/kota yang ikut ditulis, perbaiki salah ketik yang diketahui.
+function kgKey(nama, kab) {
+  const k = normalizeKabKota(kab);
+  let s = (nama || "").toString().toLowerCase()
+    .replace(/\b0+(\d)/g, "$1").replace(/\bpidiie\b/g, "pidie").replace(/\bbireun\b/g, "bireuen")
+    .replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  const kn = k.toLowerCase().replace(/^kota /, "");
+  s = s.replace(/\bkota\b/g, " ").split(kn).join(" ").replace(/\s+/g, " ").trim();
+  // "MAN 1 SIMEULUE" = "MAN SIMEULUE" bila di kab/kota itu hanya ada satu (penulisan nomor 1 tidak konsisten)
+  s = s.replace(/^(min|mtsn|man) 1$/, "$1");
+  return s + "|" + k;
+}
+// Mapel yang ikut dihitung EMIS (Kebutuhan Guru Negeri Faktual) per jenjang. Di luar ini (BK, mulok,
+// tahfidz, peminatan MA Biologi/Fisika/Kimia/Ekonomi/Geografi/Sosiologi, dll.) tidak dihitung EMIS.
+const KG_MAPEL_MI = /akidah|qur.?an hadi|bahasa arab|bahasa inggris|fi[kq]ih|pjok|jasmani|sejarah kebudayaan islam|^ski$/i;
+const KG_MAPEL_MTS_MA = /akidah|qur.?an hadi|bahasa arab|^bahasa inggris$|^bahasa indonesia$|fi[kq]ih|pjok|jasmani|sejarah kebudayaan islam|^ski$|matematika|ilmu pengetahuan alam|^ipa$|ilmu pengetahuan sosial|^ips$|pancasila|pkn|seni budaya|seni, budaya|^seni$|prakarya|informatika|ti & k|teknologi informasi/i;
+function kgMapelDihitungEmis(mapel, jenjang) {
+  const m = (mapel || "").toString().trim();
+  if (!m || /^guru kelas/i.test(m)) return false;
+  if (/^ilmu hadis|tafsir/i.test(m)) return false;
+  const j = norm(jenjang);
+  if (j === "mi") return KG_MAPEL_MI.test(m);
+  if (j === "ma" && /^sejarah$/i.test(m)) return true;
+  return KG_MAPEL_MTS_MA.test(m);
+}
 
 function kgSum(rows) {
   const s = { n: rows.length, kebutuhan: 0, linier: 0, nonLinier: 0, tersedia: 0, selisih: 0, kurang: 0, cukup: 0, surplus: 0, rombel: 0, jp: 0 };
@@ -3183,6 +3209,9 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
   const [busy, setBusy] = useState(false);
   const [batasPemenuhan, setBatasPemenuhan] = useState(0.7);
   const [batasAkg, setBatasAkg] = useState(65);
+  // Ambang kekurangan per mapel. Bawaan 2: menurut metodologi resmi EMIS, guru tersedia = guru aktif yang
+  // LINIER (sertifikasi/NRG/ijazah). "Kurang 1" umumnya berarti ada guru yang mengajar tetapi belum diakui linier.
+  const [ambang, setAmbang] = useState(2);
 
   useEffect(() => {
     if (initialDataset) return;
@@ -3197,8 +3226,8 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
   const kelasRows = dataset && dataset.kelasRows ? dataset.kelasRows : [];
   const [fKelasJenjang, setFKelasJenjang] = useState("");
   const [fKelasLembaga, setFKelasLembaga] = useState("");
-  const negeriSet = useMemo(() => new Set(rows.map((r) => kgNormNama(r.madrasah) + "|" + r.kabkota)), [rows]);
-  const isNegeri = (r) => negeriSet.has(kgNormNama(r.madrasah) + "|" + r.kabkota) || /^(min|ran)\b/i.test(r.madrasah);
+  const negeriSet = useMemo(() => new Set(rows.map((r) => kgKey(r.madrasah, r.kabkota))), [rows]);
+  const isNegeri = (r) => negeriSet.has(kgKey(r.madrasah, r.kabkota)) || /^(min|ran)\b/i.test(r.madrasah);
   const kelasFiltered = useMemo(() => kelasRows.filter((r) =>
     (!fKab || r.kabkota === fKab) && (!fKelasJenjang || r.jenjang === fKelasJenjang) &&
     (!fKelasLembaga || (fKelasLembaga === "Negeri") === isNegeri(r)) &&
@@ -3212,11 +3241,11 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
     .filter((x) => x.s.n).sort((a, b) => (a.s.pemenuhan || 0) - (b.s.pemenuhan || 0)), [kelasFiltered]);
   // MIN lengkap: guru mapel (EMIS faktual) + guru kelas
   const minGabung = useMemo(() => {
-    const kelasIdx = new Map(kelasRows.map((r) => [kgNormNama(r.madrasah) + "|" + r.kabkota, r]));
+    const kelasIdx = new Map(kelasRows.map((r) => [kgKey(r.madrasah, r.kabkota), r]));
     const mins = rows.filter((r) => r.jenjang === "MI" && (!fKab || r.kabkota === fKab));
     let butuh = 0, ada = 0, n = 0, butuhMapel = 0, adaMapel = 0, butuhKelas = 0, adaKelas = 0;
     mins.forEach((r) => {
-      const k = kelasIdx.get(kgNormNama(r.madrasah) + "|" + r.kabkota);
+      const k = kelasIdx.get(kgKey(r.madrasah, r.kabkota));
       if (!k) return;
       n += 1; butuhMapel += r.kebutuhan; adaMapel += r.tersedia; butuhKelas += k.kebutuhan; adaKelas += k.linier;
     });
@@ -3235,9 +3264,16 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
     const t = {};
     filtered.forEach((r) => Object.entries(r.kekurangan || {}).forEach(([m, v]) => {
       t[m] = t[m] || { mapel: m, kurang: 0, madrasah: 0 };
-      t[m].kurang += v; if (v > 0) t[m].madrasah += 1;
+      if (v >= ambang) { t[m].kurang += v; t[m].madrasah += 1; }
     }));
-    return Object.values(t).sort((a, b) => b.kurang - a.kurang);
+    return Object.values(t).filter((x) => x.kurang > 0).sort((a, b) => b.kurang - a.kurang);
+  }, [filtered, ambang]);
+  const kurangNyata = useMemo(() => {
+    let guru = 0, sel = 0, satu = 0, mad = new Set();
+    filtered.forEach((r) => Object.values(r.kekurangan || {}).forEach((v) => {
+      if (v >= 2) { guru += v; sel += 1; mad.add(r.madrasah + r.jenjang); } else if (v === 1) satu += 1;
+    }));
+    return { guru, sel, satu, madrasah: mad.size };
   }, [filtered]);
   const maxMapel = Math.max(1, ...mapelList.map((m) => m.kurang));
   const heat = useMemo(() => {
@@ -3245,19 +3281,19 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
     const kabRows = KABKOTA_LIST.map((k) => {
       const rs = filtered.filter((r) => r.kabkota === k);
       if (!rs.length) return null;
-      const vals = top.map((m) => rs.reduce((s, r) => s + ((r.kekurangan || {})[m] || 0), 0));
+      const vals = top.map((m) => rs.reduce((s, r) => { const v = (r.kekurangan || {})[m] || 0; return s + (v >= ambang ? v : 0); }, 0));
       return { kab: k, vals, total: vals.reduce((a, b) => a + b, 0) };
     }).filter(Boolean).sort((a, b) => b.total - a.total);
     const max = Math.max(1, ...kabRows.flatMap((r) => r.vals));
     return { top, kabRows, max };
-  }, [filtered, mapelList]);
+  }, [filtered, mapelList, ambang]);
 
   // --- Silang dengan AKG (nama madrasah di AKG = nama satminkal EMIS) ---
   const akgPerMadrasah = useMemo(() => {
     const m = new Map();
     (akgData || []).forEach((a) => {
       if (a.jenis !== "Guru") return;
-      const k = kgNormNama(a.satminkal) + "|" + a.kabkota;
+      const k = kgKey(a.satminkal, a.kabkota);
       if (!m.has(k)) m.set(k, []);
       m.get(k).push(a);
     });
@@ -3265,11 +3301,11 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
   }, [akgData]);
   const prioritas = useMemo(() => {
     if (sub !== "prioritas") return null;
-    const kelasIdx = new Map(kelasRows.map((k) => [kgNormNama(k.madrasah) + "|" + k.kabkota, k]));
+    const kelasIdx = new Map(kelasRows.map((k) => [kgKey(k.madrasah, k.kabkota), k]));
     const list = filtered.map((r) => {
-      const akg = akgPerMadrasah.get(kgNormNama(r.madrasah) + "|" + r.kabkota);
+      const akg = akgPerMadrasah.get(kgKey(r.madrasah, r.kabkota));
       const s = akg ? akgStats(akg) : null;
-      const kl = r.jenjang === "MI" ? kelasIdx.get(kgNormNama(r.madrasah) + "|" + r.kabkota) : null;
+      const kl = r.jenjang === "MI" ? kelasIdx.get(kgKey(r.madrasah, r.kabkota)) : null;
       const pemenuhan = kl ? (r.tersedia + kl.linier) / Math.max(1, r.kebutuhan + kl.kebutuhan) : r.pemenuhan;
       const selisih = kl ? r.selisih + kl.selisih : r.selisih;
       return { ...r, pemenuhan, selisih, termasukGuruKelas: !!kl, akgAvg: s ? s.avg : null, akgN: s ? s.dinilai : 0, akgBelum: s ? s.belum : 0 };
@@ -3282,17 +3318,39 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
     };
   }, [sub, filtered, akgPerMadrasah, batasPemenuhan, batasAkg, kelasRows]);
 
-  // --- Bandingkan jumlah guru EMIS vs Data Guru PETA ---
+  // --- Bandingkan jumlah guru EMIS vs Data Guru PETA vs AKG (apel dengan apel) ---
   const banding = useMemo(() => {
     if (sub !== "banding") return null;
-    const idx = new Map();
-    guruData.forEach((g) => { const k = kgNormNama(g.madrasah) + "|" + g.kabkota; idx.set(k, (idx.get(k) || 0) + 1); });
-    const list = filtered.map((r) => {
-      const peta = idx.get(kgNormNama(r.madrasah) + "|" + r.kabkota);
-      return { ...r, peta: peta ?? null, beda: peta != null ? peta - r.tersedia : null };
+    const petaIdx = new Map();
+    guruData.forEach((g) => {
+      const k = kgKey(g.madrasah, g.kabkota);
+      const o = petaIdx.get(k) || { total: 0, kelas: 0, cakupan: 0, luar: 0 };
+      o.total += 1;
+      if (/^guru kelas/i.test(g.mapel || "")) o.kelas += 1;
+      else if (kgMapelDihitungEmis(g.mapel, g.jenjang)) o.cakupan += 1;
+      else o.luar += 1;
+      petaIdx.set(k, o);
     });
-    return { list: list.filter((r) => r.peta != null).sort((a, b) => Math.abs(b.beda) - Math.abs(a.beda)), tidakAda: list.filter((r) => r.peta == null) };
-  }, [sub, filtered, guruData]);
+    const tahunAkg = (akgData || []).reduce((m, a) => (a.tahun > m ? a.tahun : m), "");
+    const akgIdx = new Map();
+    (akgData || []).forEach((a) => { if (a.jenis === "Guru" && a.tahun === tahunAkg) { const k = kgKey(a.satminkal, a.kabkota); akgIdx.set(k, (akgIdx.get(k) || 0) + 1); } });
+    const kelasIdx = new Map(kelasRows.map((k) => [kgKey(k.madrasah, k.kabkota), k]));
+    const list = filtered.map((r) => {
+      const key = kgKey(r.madrasah, r.kabkota);
+      const p = petaIdx.get(key);
+      const kl = kelasIdx.get(key);
+      return { ...r, ditemukan: !!p, petaTotal: p ? p.total : null, petaKelas: p ? p.kelas : null, petaCakupan: p ? p.cakupan : null, petaLuar: p ? p.luar : null,
+        akgGuru: akgIdx.get(key) ?? null, emisKelasLinier: kl ? kl.linier : null, emisGuruAktif: kl ? kl.aktif : null,
+        bedaSebanding: p ? p.cakupan - r.tersedia : null };
+    });
+    const sum = (rs, f) => rs.reduce((s, r) => s + (Number(r[f]) || 0), 0);
+    const perJenjang = ["MI", "MTs", "MA"].map((j) => {
+      const rs = list.filter((r) => r.jenjang === j && r.ditemukan);
+      return { jenjang: j, n: rs.length, petaTotal: sum(rs, "petaTotal"), petaKelas: sum(rs, "petaKelas"), petaCakupan: sum(rs, "petaCakupan"), petaLuar: sum(rs, "petaLuar"),
+        emisTersedia: sum(rs, "tersedia"), emisKebutuhan: sum(rs, "kebutuhan"), emisKelasLinier: sum(rs, "emisKelasLinier"), emisGuruAktif: sum(rs, "emisGuruAktif"), akgGuru: sum(rs, "akgGuru") };
+    }).filter((x) => x.n);
+    return { list: list.filter((r) => r.ditemukan).sort((a, b) => Math.abs(b.bedaSebanding) - Math.abs(a.bedaSebanding)), tidakAda: list.filter((r) => !r.ditemukan), perJenjang, tahunAkg };
+  }, [sub, filtered, guruData, akgData, kelasRows]);
 
   const handleImport = (e) => {
     const files = Array.from(e.target.files || []);
@@ -3341,11 +3399,15 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
 
   const SUBS = [["ringkasan", "Ringkasan"], ["mapel", "Per Mapel"], ["madrasah", "Per Madrasah"], ["kelas", "Guru Kelas MI/RA"], ["prioritas", "Prioritas (× AKG)"], ["banding", "Bandingkan PETA"], ["impor", "Impor Data"]];
   const filterBar = (
-    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+    <div className="grid grid-cols-2 lg:grid-cols-6 gap-2">
       <select className={inputCls} value={fKab} onChange={(e) => setFKab(e.target.value)}><option value="">Semua Kab/Kota</option>{KABKOTA_LIST.map((k) => <option key={k}>{k}</option>)}</select>
       <select className={inputCls} value={fJenjang} onChange={(e) => setFJenjang(e.target.value)}><option value="">Semua Jenjang</option>{["MI", "MTs", "MA"].map((k) => <option key={k}>{k}</option>)}</select>
       <select className={inputCls} value={fStatus} onChange={(e) => setFStatus(e.target.value)}><option value="">Semua Status</option>{["Kurang", "Cukup", "Surplus"].map((k) => <option key={k}>{k}</option>)}</select>
       <input className={inputCls} placeholder="Cari nama madrasah" value={q} onChange={(e) => setQ(e.target.value)} />
+      <select className={inputCls + " lg:col-span-2"} value={ambang} onChange={(e) => setAmbang(Number(e.target.value))}>
+        <option value={2}>Kekurangan per mapel: calon kekurangan riil (≥ 2 guru)</option>
+        <option value={1}>Kekurangan per mapel: semua kekurangan guru linier versi EMIS (≥ 1)</option>
+      </select>
     </div>
   );
   const kabTable = (list, label) => (
@@ -3425,6 +3487,14 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
             <StatCard label="Selisih" value={(all.selisih > 0 ? "+" : "") + fmtNum(all.selisih)} sub={`${all.kurang} madrasah kurang · ${all.surplus} surplus`} icon="trendDown" accent="#B91C1C" />
             <StatCard label="Pemenuhan" value={fmtPct(all.pemenuhan)} sub={`hanya guru linier: ${fmtPct(all.pemenuhanLinier)}`} icon="chart" accent="#B8860B" />
           </div>
+          <Card className="p-5 border-amber-300 bg-amber-50/40">
+            <h3 className="font-semibold font-display mb-1">Membaca Angka Kekurangan EMIS</h3>
+            <p className="text-sm text-stone-700">
+              Calon kekurangan guru riil (≥ 2 guru per mapel): <strong className="text-rose-700">{fmtNum(kurangNyata.guru)} guru</strong> pada {fmtNum(kurangNyata.sel)} mapel di {fmtNum(kurangNyata.madrasah)} madrasah.
+              Selain itu ada <strong>{fmtNum(kurangNyata.satu)} mapel</strong> yang tercatat "kurang 1".
+            </p>
+            <p className="text-xs text-stone-500 mt-1">Menurut metodologi resmi dasbor EMIS, guru tersedia = guru aktif yang <strong>linier</strong> terhadap mapel melalui sertifikasi/NRG dan/atau ijazah. Versi Faktual lalu mengisi sisa slot dengan guru non linier yang tercatat di <strong>data PTK ajar</strong>. Karena PTK ajar guru honorer/belum bersertifikat jarang diinput (tidak terkait TPG), sisa slot tampak kosong: "kurang 1" umumnya berarti kelasnya sudah diajar, tetapi gurunya tidak tercatat. Angka ini akan menunjukkan kekurangan riil setelah PTK ajar seluruh guru dilengkapi. Rincian per mapel dan per madrasah memakai ambang yang dipilih di filter.</p>
+          </Card>
           <Card className="p-5">
             <h3 className="font-semibold font-display mb-3">Per Jenjang</h3>
             {kabTable(perJenjang, "Jenjang")}
@@ -3441,7 +3511,7 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
         <>
           <Card className="p-5">
             <h3 className="font-semibold font-display mb-1">Kekurangan Guru per Mapel</h3>
-            <p className="text-xs text-stone-500 mb-4">Jumlah guru yang kurang, dijumlahkan dari madrasah yang kekurangan (surplus di madrasah lain tidak mengurangi angka ini).</p>
+            <p className="text-xs text-stone-500 mb-4">Jumlah guru yang kurang, dijumlahkan dari madrasah yang kekurangan (surplus di madrasah lain tidak mengurangi angka ini). {ambang >= 2 ? "Hanya kekurangan 2 guru atau lebih per mapel per madrasah (calon kekurangan riil). \"Kurang 1\" umumnya berarti ada guru yang mengajar tetapi belum diakui linier." : "Semua kekurangan guru linier versi EMIS, termasuk \"kurang 1\" yang umumnya berarti ada guru yang mengajar tetapi belum diakui linier."}</p>
             <div className="space-y-1.5">
               {mapelList.map((m) => (
                 <div key={m.mapel} className="flex items-center gap-2 text-xs">
@@ -3500,7 +3570,7 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
                     <td className="px-3 py-1.5 text-right text-stone-600">{r.nonLinier}</td>
                     <td className={`px-3 py-1.5 text-right font-semibold ${r.selisih < 0 ? "text-rose-700" : "text-emerald-700"}`}>{r.selisih > 0 ? "+" : ""}{r.selisih}</td>
                     <td className="px-3 py-1.5"><Badge tone={kgStatusTone[r.status] || "neutral"}>{r.status}</Badge></td>
-                    <td className="px-3 py-1.5 text-xs text-stone-600">{Object.entries(r.kekurangan || {}).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([m, v]) => `${m} (${v})`).join(", ") || "–"}</td>
+                    <td className="px-3 py-1.5 text-xs text-stone-600">{Object.entries(r.kekurangan || {}).filter(([, v]) => v >= ambang).sort((a, b) => b[1] - a[1]).map(([m, v]) => `${m} (${v})`).join(", ") || "–"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -3636,34 +3706,75 @@ function KebutuhanEmisTab({ guruData, masterList, akgData, initialSub, initialDa
       )}
 
       {rows.length > 0 && sub === "banding" && banding && (
-        <Card className="p-5">
-          <h3 className="font-semibold font-display mb-1">Jumlah Guru: EMIS vs Data Guru PETA</h3>
-          <p className="text-xs text-stone-500 mb-3">
-            {fmtNum(banding.list.length)} madrasah ditemukan di Data Guru PETA (tahun ajaran aktif), {fmtNum(banding.tidakAda.length)} tidak ditemukan berdasarkan nama.
-            Perbedaan besar menandakan data salah satu sumber perlu diperbarui. Untuk MI, PETA juga menghitung guru kelas sedangkan EMIS hanya guru mapel, jadi PETA wajar lebih besar.
-          </p>
-          <div className="flex justify-end mb-2">
-            <button onClick={() => exportKg(banding.list, "Banding_Guru_EMIS_vs_PETA.xlsx")} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1.5"><Icon name="download" size={13} /> Unduh Excel</button>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-stone-50 text-stone-500 text-xs uppercase">
-                <tr><th className={thCls}>Madrasah</th><th className={thCls}>Kab/Kota</th><th className={thR}>Guru EMIS</th><th className={thR}>Guru PETA</th><th className={thR}>Beda</th></tr>
-              </thead>
-              <tbody>
-                {banding.list.slice(0, 200).map((r) => (
-                  <tr key={r.madrasah + r.jenjang} className="border-t border-stone-100">
-                    <td className="px-3 py-1.5 font-medium text-stone-700">{r.madrasah}<span className="text-[10px] text-stone-400"> · {r.jenjang}</span></td>
-                    <td className="px-3 py-1.5 text-stone-600 text-xs">{r.kabkota}</td>
-                    <td className="px-3 py-1.5 text-right text-stone-600">{r.tersedia}</td>
-                    <td className="px-3 py-1.5 text-right text-stone-600">{r.peta}</td>
-                    <td className={`px-3 py-1.5 text-right font-semibold ${Math.abs(r.beda) >= 5 ? "text-rose-700" : "text-stone-600"}`}>{r.beda > 0 ? "+" : ""}{r.beda}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
+        <>
+          <Card className="p-5">
+            <h3 className="font-semibold font-display mb-1">Jumlah Guru Madrasah Negeri: PETA vs EMIS vs AKG</h3>
+            <p className="text-xs text-stone-500 mb-3">
+              {fmtNum(banding.list.length)} madrasah ditemukan di Data Guru PETA (tahun ajaran aktif){banding.tidakAda.length ? `, ${banding.tidakAda.length} tidak ditemukan` : ""}.
+              Kolom <strong>PETA mapel versi EMIS</strong> hanya menghitung guru PETA yang mapelnya juga dihitung EMIS — inilah pembanding yang sebanding dengan "Guru Tersedia" EMIS.
+            </p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-stone-50 text-stone-500 text-xs uppercase">
+                  <tr><th className={thCls}>Jenjang</th><th className={thR}>PETA Semua</th><th className={thR}>PETA Guru Kelas</th><th className={thR}>PETA Mapel Luar Hitungan EMIS*</th><th className={thR + " bg-[#0B4D3E]/5"}>PETA Mapel versi EMIS</th><th className={thR + " bg-[#0B4D3E]/5"}>EMIS Guru Tersedia</th><th className={thR}>Selisih Sebanding</th><th className={thR}>Guru Ikut AKG {banding.tahunAkg}</th><th className={thR}>EMIS Kebutuhan</th></tr>
+                </thead>
+                <tbody>
+                  {banding.perJenjang.map((x) => (
+                    <tr key={x.jenjang} className="border-t border-stone-100">
+                      <td className="px-3 py-1.5 font-medium text-stone-700">{x.jenjang === "MI" ? "MIN" : x.jenjang === "MTs" ? "MTsN" : "MAN"} <span className="text-[10px] text-stone-400">({x.n})</span></td>
+                      <td className="px-3 py-1.5 text-right text-stone-600">{fmtNum(x.petaTotal)}</td>
+                      <td className="px-3 py-1.5 text-right text-stone-600">{x.petaKelas ? fmtNum(x.petaKelas) : "–"}</td>
+                      <td className="px-3 py-1.5 text-right text-stone-600">{fmtNum(x.petaLuar)}</td>
+                      <td className="px-3 py-1.5 text-right font-semibold text-stone-800 bg-[#0B4D3E]/5">{fmtNum(x.petaCakupan)}</td>
+                      <td className="px-3 py-1.5 text-right font-semibold text-stone-800 bg-[#0B4D3E]/5">{fmtNum(x.emisTersedia)}</td>
+                      <td className={`px-3 py-1.5 text-right font-semibold ${Math.abs(x.petaCakupan - x.emisTersedia) > 0.1 * x.emisTersedia ? "text-rose-700" : "text-emerald-700"}`}>{x.petaCakupan - x.emisTersedia > 0 ? "+" : ""}{fmtNum(x.petaCakupan - x.emisTersedia)}</td>
+                      <td className="px-3 py-1.5 text-right text-stone-600">{fmtNum(x.akgGuru)}</td>
+                      <td className="px-3 py-1.5 text-right text-stone-600">{fmtNum(x.emisKebutuhan)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {banding.perJenjang.find((x) => x.jenjang === "MI" && x.emisGuruAktif) && (() => { const x = banding.perJenjang.find((y) => y.jenjang === "MI"); return (
+              <p className="text-xs text-stone-600 mt-3">MIN — total guru aktif: PETA <strong>{fmtNum(x.petaTotal)}</strong> vs EMIS (file guru kelas) <strong>{fmtNum(x.emisGuruAktif)}</strong>; guru kelas: PETA {fmtNum(x.petaKelas)} vs EMIS linier {fmtNum(x.emisKelasLinier)} (EMIS hanya menghitung guru kelas yang linier).</p>
+            ); })()}
+            <div className="mt-4 bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 space-y-1">
+              <p className="font-semibold">Cara membaca selisih</p>
+              <p>* <strong>Luar hitungan EMIS</strong>: BK/konselor, mulok, tahfidz, bahasa daerah, dan — di MA — mapel peminatan (Biologi, Fisika, Kimia, Ekonomi, Geografi, Sosiologi). Guru-guru ini nyata ada, tetapi tidak masuk rumus kebutuhan EMIS.</p>
+              <p><strong>Selisih sebanding</strong> yang masih besar terjadi karena PETA menghitung <em>semua guru yang mengajar</em>, sedangkan EMIS menghitung guru <em>linier</em> (sertifikasi/NRG/ijazah) lebih dulu, lalu mengisi sisa slot dengan guru non linier yang tercatat di <em>data PTK ajar</em> (metodologi resmi dasbor). Contoh MTsN 1 Banda Aceh: 79 guru mapel di PETA, 39 linier, sisa 19 slot tetapi hanya 1 guru non linier yang tercatat PTK ajarnya — 26 guru belum bersertifikat tidak terhitung.</p>
+              <p>Selisih yang besar menandai madrasah yang PTK ajar guru non liniernya belum diinput di EMIS — daftar ini bisa dilampirkan dalam surat ke Kankemenag. Kolom JP per Guru menunjukkan potensi kelebihan guru (sulit memenuhi 24 JP). Jumlah guru yang ikut AKG menjadi petunjuk independen jumlah guru yang benar-benar ada.</p>
+            </div>
+          </Card>
+          <Card className="p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <h3 className="font-semibold font-display">Per Madrasah <span className="text-xs font-normal text-stone-400">(urut selisih sebanding terbesar)</span></h3>
+              <button onClick={() => exportData(banding.list, "Banding_Guru_PETA_EMIS_AKG.xlsx", (r) => ({ Madrasah: r.madrasah, Jenjang: r.jenjang, "Kab/Kota": r.kabkota, "PETA Semua Guru": r.petaTotal, "PETA Guru Kelas": r.petaKelas, "PETA Mapel Luar Hitungan EMIS": r.petaLuar, "PETA Mapel versi EMIS": r.petaCakupan, "EMIS Guru Tersedia": r.tersedia, "EMIS Guru Linier": r.linier, "EMIS Guru Non Linier": r.nonLinier, "Selisih Sebanding (PETA-EMIS)": r.bedaSebanding, "Guru Ikut AKG": r.akgGuru ?? "", "EMIS Guru Aktif (MI)": r.emisGuruAktif ?? "", "EMIS Kebutuhan": r.kebutuhan, "EMIS Selisih": r.selisih, "Total JP (EMIS)": r.totalJp, "Rata-rata JP per Guru PETA": r.petaCakupan && r.totalJp ? Math.round(r.totalJp / r.petaCakupan * 10) / 10 : "" }))} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1.5"><Icon name="download" size={13} /> Unduh Excel</button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-stone-50 text-stone-500 text-xs uppercase">
+                  <tr><th className={thCls}>Madrasah</th><th className={thR}>PETA Semua</th><th className={thR}>PETA versi EMIS</th><th className={thR}>EMIS Tersedia</th><th className={thR}>Selisih</th><th className={thR}>Ikut AKG</th><th className={thR}>EMIS Kebutuhan</th><th className={thR}>JP per Guru PETA*</th></tr>
+                </thead>
+                <tbody>
+                  {banding.list.slice(0, 200).map((r) => (
+                    <tr key={r.madrasah + r.jenjang} className="border-t border-stone-100">
+                      <td className="px-3 py-1.5 font-medium text-stone-700">{r.madrasah}<span className="text-[10px] text-stone-400"> · {r.kabkota}</span></td>
+                      <td className="px-3 py-1.5 text-right text-stone-500">{r.petaTotal}</td>
+                      <td className="px-3 py-1.5 text-right text-stone-700 font-medium">{r.petaCakupan}</td>
+                      <td className="px-3 py-1.5 text-right text-stone-700 font-medium">{r.tersedia}</td>
+                      <td className={`px-3 py-1.5 text-right font-semibold ${Math.abs(r.bedaSebanding) >= 5 ? "text-rose-700" : "text-stone-600"}`}>{r.bedaSebanding > 0 ? "+" : ""}{r.bedaSebanding}</td>
+                      <td className="px-3 py-1.5 text-right text-stone-600">{r.akgGuru ?? "–"}</td>
+                      <td className="px-3 py-1.5 text-right text-stone-500">{r.kebutuhan}</td>
+                      <td className={`px-3 py-1.5 text-right font-medium ${r.petaCakupan && r.totalJp / r.petaCakupan < 20 ? "text-amber-700" : "text-stone-500"}`}>{r.petaCakupan && r.totalJp ? (r.totalJp / r.petaCakupan).toFixed(1) : "–"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-[11px] text-stone-400 mt-2">* JP per Guru PETA = Total JP kebutuhan (EMIS) ÷ guru PETA untuk mapel versi EMIS. Di bawah 20 (oranye) = rata-rata guru sulit mencapai 24 JP di madrasah induknya.</p>
+            {banding.tidakAda.length > 0 && <p className="text-xs text-stone-500 mt-3">Tidak ditemukan di Data Guru PETA: {banding.tidakAda.map((r) => r.madrasah).join(", ")}.</p>}
+          </Card>
+        </>
       )}
     </div>
   );
