@@ -343,7 +343,8 @@ function defaultTahunAjaran() {
 const DEFAULT_SETTINGS = {
   idealRasio: { RA: 15, MI: 20, MTs: 25, MA: 25 }, ambangKurang: 0.15, ambangLebih: 0.15,
   jtmMapel: MAPEL_JTM_DEFAULT, bebanWajib: 24, totalJamFactor: 4, usiaPensiun: 60, usiaPensiunTendik: 58,
-  tahunAjaranAktif: defaultTahunAjaran(), daftarTahunAjaran: [defaultTahunAjaran()], targetIPG: { MI: "", MTs: "", MA: "" }, targetKompetensiGuru: ""
+  tahunAjaranAktif: defaultTahunAjaran(), daftarTahunAjaran: [defaultTahunAjaran()], targetIPG: { MI: "", MTs: "", MA: "" }, targetKompetensiGuru: "",
+  pakaiEkuivalensi: false, ekuivalensiTugas: null // OFF: formula resmi kebutuhan/formasi (PB 5 Menteri, Dapodik) tidak memasukkan ekuivalensi — aktifkan hanya untuk skenario
 };
 const KELAS_OPTIONS = {
   RA: ["Kelompok A", "Kelompok B"], MI: ["1","2","3","4","5","6"], MTs: ["7","8","9"], MA: ["10","11","12"]
@@ -1626,11 +1627,12 @@ function terapkanLinearitasRumpun(grpRows, jenjang) {
   Object.entries(RUMPUN_LINEAR_MA).forEach(([terpadu, linear]) => {
     const target = grpRows.find((r) => norm(r.mapel) === norm(terpadu));
     if (!target || target.selisih >= 0) return;
-    let kurang = -target.selisih;
-    const donors = grpRows.filter((r) => linear.map(norm).includes(norm(r.mapel)) && r.selisih > 0).sort((a, b) => b.selisih - a.selisih);
+    let kurang = Math.ceil(-target.selisih);
+    const donors = grpRows.filter((r) => linear.map(norm).includes(norm(r.mapel)) && r.selisih >= 1).sort((a, b) => b.selisih - a.selisih);
     donors.forEach((d) => {
       if (kurang <= 0) return;
-      const n = Math.min(kurang, d.selisih);
+      const n = Math.min(kurang, Math.floor(d.selisih));
+      if (n <= 0) return;
       kurang -= n;
       d.tersedia -= n; d.selisih -= n; d.pinjamKeluar = (d.pinjamKeluar || 0) + n;
       (d.pinjamKe = d.pinjamKe || []).push({ mapel: terpadu, n });
@@ -1647,6 +1649,77 @@ function ketLinearitas(r) {
   return parts.join("; ");
 }
 
+// ============================== EKUIVALENSI TUGAS TAMBAHAN (KMA 736 Tahun 2026) ==============================
+// Guru dengan tugas tambahan memenuhi 24 JTM sebagian lewat ekuivalensi, sehingga jam TATAP MUKA-nya di kelas berkurang.
+// Untuk hitungan kebutuhan guru, kapasitas mengajar efektif = beban wajib − JTM ekuivalen; "guru tersedia" per mapel
+// = jumlah kapasitas ÷ beban wajib (mis. 3 guru, 1 di antaranya Wakamad → 2,5).
+// Kelompok "utama" (12 JTM) tidak ditumpuk dengan kelompok "lain"; kelompok "lain" dijumlah, maksimal 6 JTM.
+// Pola dicocokkan ke kolom TUGAS di Data Guru (huruf besar/kecil diabaikan). Bisa diubah di Pengaturan.
+const EKUIVALENSI_DEFAULT = [
+  // Ekuivalensi tugas tambahan (12 / 6 JTM)
+  { label: "Wakil Kepala Madrasah", pola: "wakil kepala|wakamad|\\bwaka\\b", jtm: 12, kelompok: "utama" },
+  { label: "Koordinator Pendidikan MI", pola: "koordinator pendidikan|koordinator bidang", jtm: 12, kelompok: "utama" },
+  { label: "Ketua Program Keahlian (MAK)", pola: "ketua program keahlian|kaprog|kakomli", jtm: 12, kelompok: "utama" },
+  { label: "Kepala Perpustakaan", pola: "kepala perpustakaan|ka\\.? ?perpus|kapus", jtm: 12, kelompok: "utama" },
+  { label: "Kepala Laboratorium", pola: "kepala lab|ka\\.? ?lab", jtm: 12, kelompok: "utama" },
+  { label: "Kepala Bengkel/Unit Produksi (MAK)", pola: "kepala bengkel|unit produksi", jtm: 12, kelompok: "utama" },
+  { label: "Koordinator Pembina Asrama", pola: "koordinator pembina asrama", jtm: 12, kelompok: "utama" },
+  { label: "Pembimbing Khusus Inklusi/Terpadu", pola: "pembimbing khusus|\\bgpk\\b|guru pendamping khusus", jtm: 6, kelompok: "utama" },
+  // Ekuivalensi tugas tambahan lain
+  { label: "Wali Kelas", pola: "wali kelas", jtm: 6, kelompok: "lain" },
+  { label: "Pembina OSIM/Organisasi Peserta Didik", pola: "pembina osi[sm]|pembina organisasi (peserta didik|siswa|murid)", jtm: 6, kelompok: "lain" },
+  { label: "Pembimbing/Pembina Asrama", pola: "(?<!koordinator )(pembina|pembimbing) asrama", jtm: 6, kelompok: "lain" },
+  { label: "Ketua/Sekretaris Tim Inti KBC", pola: "(ketua|sekretaris)[^,;]*kbc|(ketua|sekretaris)[^,;]*kurikulum berbasis cinta", jtm: 6, kelompok: "lain" },
+  { label: "Anggota Tim Inti KBC", pola: "anggota[^,;]*kbc|anggota[^,;]*kurikulum berbasis cinta", jtm: 4, kelompok: "lain" },
+  { label: "Pembina Ekstrakurikuler", pola: "pembina ekstra|pembina ekskul", jtm: 2, kelompok: "lain" },
+  { label: "Koordinator Pengembangan Kompetensi", pola: "koordinator pengembangan kompetensi", jtm: 2, kelompok: "lain" },
+  { label: "Koordinator Pembelajaran Inklusi", pola: "koordinator (pembelajaran )?(pendidikan )?inklusi", jtm: 2, kelompok: "lain" },
+  { label: "Lembaga Sertifikasi Profesi Pihak Pertama", pola: "\\blsp\\b|sertifikasi profesi", jtm: 2, kelompok: "lain" },
+  { label: "Guru Wali (MTs/MA/MAK)", pola: "guru wali", jtm: 2, kelompok: "lain" },
+  { label: "Pembimbing Prestasi Murid", pola: "pembimbing prestasi", jtm: 2, kelompok: "lain" },
+  { label: "Koordinator/Fasilitator Kokurikuler", pola: "kokurikuler", jtm: 1, kelompok: "lain" },
+  { label: "Koordinator Bursa Kerja Khusus (MAK/MAPK)", pola: "bursa kerja|\\bbkk\\b", jtm: 1, kelompok: "lain" },
+  { label: "Tim Pencegahan & Penanganan Kekerasan (TPPK)", pola: "\\btppk\\b|pencegahan[^,;]*kekerasan|satgas[^,;]*perlindungan", jtm: 1, kelompok: "lain" },
+  { label: "Guru Piket", pola: "piket", jtm: 1, kelompok: "lain" },
+  { label: "Pengurus Kepanitiaan Acara", pola: "panitia", jtm: 1, kelompok: "lain" },
+  { label: "Pengurus Organisasi Bidang Pendidikan/Profesi", pola: "pengurus (organisasi|pgri|ikatan)", jtm: 1, kelompok: "lain" },
+  { label: "Pengurus KKG/MGMP/KKM", pola: "pengurus[^,;]*(kkg|mgmp|kkm|musyawarah guru|kelompok kerja)", jtm: 1, kelompok: "lain" },
+  { label: "Tutor Pendidikan Kesetaraan", pola: "tutor[^,;]*kesetaraan|tutor paket", jtm: 1, kelompok: "lain" },
+  { label: "Instruktur/Narasumber Nasional", pola: "instruktur|narasumber nasional", jtm: 1, kelompok: "lain" },
+  { label: "Petugas Pengabdian Masyarakat (Keagamaan)", pola: "pengabdian masyarakat|penyuluh", jtm: 1, kelompok: "lain" },
+  { label: "Tim Inti Program Unggulan Madrasah", pola: "program unggulan", jtm: 1, kelompok: "lain" },
+  { label: "Kepala Bagian Manajemen Mutu", pola: "manajemen mutu", jtm: 1, kelompok: "lain" }
+];
+const _ekuivCache = new WeakMap();
+function aturanEkuivalensi(settings) {
+  const list = (settings && settings.ekuivalensiTugas) || EKUIVALENSI_DEFAULT;
+  if (_ekuivCache.has(list)) return _ekuivCache.get(list);
+  const out = list.map((a) => { let re = null; try { re = new RegExp(a.pola, "i"); } catch {} return { ...a, re }; }).filter((a) => a.re);
+  _ekuivCache.set(list, out);
+  return out;
+}
+// → { jtm, tugas: [label...] }
+function ekuivalensiGuru(g, settings) {
+  if (!settings || settings.pakaiEkuivalensi === false) return { jtm: 0, tugas: [] };
+  const t = (g.tugas || "").toString();
+  if (!t || isKepalaMadrasahTugas(t)) return { jtm: 0, tugas: [] };
+  let utama = 0, lain = 0; const tugas = [];
+  aturanEkuivalensi(settings).forEach((a) => {
+    if (!a.re.test(t)) return;
+    tugas.push(a.label);
+    if (a.kelompok === "utama") utama = Math.max(utama, Number(a.jtm) || 0); else lain += Number(a.jtm) || 0;
+  });
+  const batas = settings.batasEkuivLain === "" || settings.batasEkuivLain == null ? 6 : Number(settings.batasEkuivLain);
+  const lainEfektif = settings.ekuivHanyaUtama ? 0 : (batas > 0 ? Math.min(batas, lain) : lain);
+  const total = settings.tumpukEkuivUtama ? utama + lainEfektif : Math.max(utama, lainEfektif);
+  return { jtm: Math.min(total, (settings.bebanWajib || 24)), tugas };
+}
+function kapasitasMengajar(g, settings) {
+  const wajib = (settings && settings.bebanWajib) || 24;
+  return Math.max(0, wajib - ekuivalensiGuru(g, settings).jtm);
+}
+const singkatTugas = (label) => ({ "Wakil Kepala Madrasah": "Wakamad", "Kepala Perpustakaan": "Ka. Perpustakaan", "Kepala Laboratorium": "Ka. Lab" }[label] || label);
+
 function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanList) {
   // Kebijakan Bidang: Kepala Madrasah TIDAK dihitung sebagai guru tersedia di kebutuhan per mapel,
   // walaupun kolom Mapel-nya masih terisi (tugas pokoknya manajerial, bukan mengajar penuh).
@@ -1661,11 +1734,14 @@ function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanLi
     const kelasKey = r.kelas || "_agregat_";
     groupMap[gKey].kelasGroups[kelasKey] = (groupMap[gKey].kelasGroups[kelasKey] || 0) + (Number(r.jumlahRombel) || 0);
   });
-  const guruMap = {};
+  const guruMap = {}, guruKapMap = {}, guruTugasMap = {};
   guruData.forEach((g) => {
     if (!MAPEL_JENJANG_LIST.includes(g.jenjang) || !g.mapel) return;
     const key = regKey(g.nsm, g.madrasah, g.kabkota) + "|" + g.jenjang + "|" + norm(g.mapel);
     guruMap[key] = (guruMap[key] || 0) + 1;
+    const ek = ekuivalensiGuru(g, settings);
+    guruKapMap[key] = (guruKapMap[key] || 0) + Math.max(0, (settings.bebanWajib || 24) - ek.jtm) / (settings.bebanWajib || 24);
+    if (ek.jtm > 0) (guruTugasMap[key] = guruTugasMap[key] || []).push({ nama: g.nama, tugas: ek.tugas, jtm: ek.jtm });
   });
   const isianMap = {};
   isianList.forEach((i) => {
@@ -1726,21 +1802,25 @@ function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanLi
     const grpRows = [];
     Object.entries(perMapel).forEach(([mapel, agg]) => {
       const namesToMatch = resolveClusterMapelNames(mapel, g.jenjang).map(norm);
-      const tersediaEmis = namesToMatch.reduce((sum, nm) => sum + (guruMap[regKey(g.nsm, g.madrasah, g.kabkota) + "|" + g.jenjang + "|" + nm] || 0), 0);
+      const baseKey = regKey(g.nsm, g.madrasah, g.kabkota) + "|" + g.jenjang + "|";
+      const jumlahOrang = namesToMatch.reduce((sum, nm) => sum + (guruMap[baseKey + nm] || 0), 0);
+      // Guru Kelas MI dihitung per orang (1 guru = 1 rombel); mapel lain memakai kapasitas efektif setelah ekuivalensi.
+      const tersediaEmis = agg.isGuruKelas ? jumlahOrang : Math.round(namesToMatch.reduce((sum, nm) => sum + (guruKapMap[baseKey + nm] || 0), 0) * 10) / 10;
+      const tugasTambahan = agg.isGuruKelas ? [] : namesToMatch.flatMap((nm) => guruTugasMap[baseKey + nm] || []);
       const key = regKey(g.nsm, g.madrasah, g.kabkota) + "|" + g.jenjang + "|" + norm(mapel);
       const isian = isianMap[key] || null;
       const tersediaManual = isian ? isianJml(isian) : null;
       const tersedia = tersediaManual !== null ? tersediaManual : tersediaEmis;
       const kebutuhanManualNum = isian && isian.kebutuhanManual !== "" && isian.kebutuhanManual != null ? Number(isian.kebutuhanManual) : null;
       const kebutuhanEfektif = kebutuhanManualNum !== null ? kebutuhanManualNum : agg.kebutuhan;
-      const selisih = tersedia - kebutuhanEfektif;
+      const selisih = Math.round((tersedia - kebutuhanEfektif) * 10) / 10;
       let status = "ideal";
       if (selisih < 0) status = "kurang"; else if (selisih > 0) status = "lebih";
       const avgJtm = agg.totalRombel > 0 ? Math.round((agg.jamMgg / agg.totalRombel) * 10) / 10 : 0;
       grpRows.push({
         madrasah: g.madrasah, kabkota: g.kabkota, jenjang: g.jenjang, nsm: g.nsm, mapel,
         rombel: agg.totalRombel, jtm: avgJtm, jamMgg: agg.jamMgg,
-        kebutuhan: agg.kebutuhan, kebutuhanEfektif, tersedia, tersediaEmis, tersediaManual, isian,
+        kebutuhan: agg.kebutuhan, kebutuhanEfektif, tersedia, tersediaEmis, tersediaManual, isian, jumlahOrang, tugasTambahan,
         selisih, status, isCluster: !!agg.isCluster, isGuruKelas: !!agg.isGuruKelas, breakdown: agg.breakdown || []
       });
     });
@@ -2441,6 +2521,7 @@ function App() {
     { id: "master", label: "Master Madrasah", icon: "sheet" },
     { id: "analisis", label: "Analisis Beban Kerja", icon: "chart" },
     { id: "mapel", label: "Kebutuhan per Mapel", icon: "book" },
+    { id: "cekformasi", label: "Cek Formasi Mutasi", icon: "check" },
     { id: "rekomendasi", label: "Rekomendasi Mutasi", icon: "swap" },
     { id: "isian", label: "Isian Kebutuhan Guru", icon: "clipboard" },
     { id: "peta", label: "Peta & Tren Guru", icon: "map" },
@@ -2601,6 +2682,7 @@ function App() {
             {tab === "master" && identity.role === "kanwil" && <MasterMadrasahTab masterList={masterList.data} setMasterList={masterList.setData} />}
             {tab === "analisis" && identity.role === "kanwil" && <AnalisisTab analysis={analysis} settings={settings} ipg={ipg} rekapPenyebab={rekapPenyebab} kompetensiSummary={kompetensiSummary} />}
             {tab === "mapel" && identity.role === "kanwil" && <MapelAnalysisTab mapelAnalysis={mapelAnalysis} rombelData={rombelList.data} guruData={guruList.data} setGuruData={guruList.setData} settings={settings} onUpdateSettings={saveSettings} />}
+            {tab === "cekformasi" && identity.role === "kanwil" && <CekFormasiTab mapelAnalysis={mapelAnalysis} guruData={yearGuruActive} rombelData={yearRombel} settings={settings} activeYear={activeYear} />}
             {tab === "rekomendasi" && identity.role === "kanwil" && <RekomendasiMutasiTab mapelAnalysis={mapelAnalysis} />}
             {tab === "isian" && <IsianKebutuhanTab mapelAnalysis={mapelAnalysis} rombelData={yearRombel} guruData={yearGuruActive} isianList={isianList.data} setIsianList={isianList.setData} pilihanList={pilihanList.data} setPilihanList={pilihanList.setData} settings={settings} lockIdentity={identity.role === "madrasah" ? identity : null} activeYear={activeYear} />}
             {tab === "peta" && identity.role === "kanwil" && <PetaTab analysis={analysis} mapelAnalysis={mapelAnalysis} guruData={guruList.data} rombelData={rombelList.data} isianData={isianList.data} pilihanData={pilihanList.data} settings={settings} />}
@@ -4490,7 +4572,7 @@ function DataGuruTab({ list, settings, lockIdentity, masterList, activeYear }) {
               pendidikan: findColumnValue(r, ["Pendidikan Terakhir", "Kualifikasi"]) || "S1", jurusan: r.Jurusan || "",
               sertifikasi: r.Sertifikasi || r["STATUS SERTIFIKASI"] || "Belum",
               tahunSertifikasi: String(r["Tahun Sertifikasi"] || r["THN SERTIFIKASI"] || ""),
-              jamMengajar: String(r["Jam Mengajar"] || ""),
+              jamMengajar: String(r["Jam Mengajar"] || r["JJM"] || r["Jumlah Jam Mengajar"] || r["Total JJM"] || r["JJM Total"] || ""),
               statusAktif: "Aktif", alasanNonAktif: "", tanggalNonAktif: "", tujuanMutasi: "",
               ikutPeningkatanKompetensi: "Tidak", namaPelatihan: "",
               tahunAjaran: r["Tahun Ajaran"] || activeYear
@@ -5986,28 +6068,30 @@ function buildBebanMengajar(mapelAnalysis, guruData, bebanWajib) {
 }
 function BebanMengajarPanel({ mapelAnalysis, guruData, settings }) {
   const wajib = settings.bebanWajib || 24;
+  const [mode, setMode] = useState("jjm"); // "jjm" = JJM tercatat (dasar TPG) | "estimasi" = indikasi saja
   const [buka, setBuka] = useState(false);
-  const [hanyaSertif, setHanyaSertif] = useState(true);
   const [fKab, setFKab] = useState("");
   const [q, setQ] = useState("");
   const [hal, setHal] = useState(0);
-  const semua = useMemo(() => buildBebanMengajar(mapelAnalysis, guruData, wajib), [mapelAnalysis, guruData, wajib]);
-  const dasar = hanyaSertif ? semua.filter((r) => r.sertifikasi) : semua;
-  const perKab = useMemo(() => {
-    const m = {};
-    dasar.forEach((r) => {
-      const x = (m[r.kabkota] = m[r.kabkota] || { kabkota: r.kabkota, guru: 0, sertif: 0, berat: 0, madrasah: new Set() });
-      x.guru += 1; if (r.sertifikasi) x.sertif += 1; if (r.estimasi < 12) x.berat += 1; x.madrasah.add(r.madrasah);
-    });
-    return Object.values(m).sort((a, b) => b.guru - a.guru);
-  }, [dasar]);
+  const guruNK = useMemo(() => (guruData || []).filter((g) => !isKepalaMadrasahTugas(g.tugas)), [guruData]);
+  const terisi = guruNK.filter((g) => Number(g.jamMengajar) > 0);
+  const sertif = guruNK.filter((g) => g.sertifikasi === "Sudah");
+  const sertifTerisi = sertif.filter((g) => Number(g.jamMengajar) > 0);
+  const jjmKurang = useMemo(() => sertifTerisi.filter((g) => Number(g.jamMengajar) < wajib).map((g) => ({
+    kabkota: g.kabkota, madrasah: g.madrasah, jenjang: g.jenjang, nsm: g.nsm, nama: g.nama, nip: g.nip, jenisKelamin: g.jenisKelamin,
+    status: g.statusKepegawaian, mapel: g.mapel, sertifikasi: true, jjmTercatat: Number(g.jamMengajar), estimasi: null
+  })).sort((a, b) => a.kabkota.localeCompare(b.kabkota) || a.madrasah.localeCompare(b.madrasah) || a.jjmTercatat - b.jjmTercatat), [sertifTerisi, wajib]);
+  const estimasiRows = useMemo(() => (mode === "estimasi" ? buildBebanMengajar(mapelAnalysis, guruData, wajib).filter((r) => r.sertifikasi) : []), [mode, mapelAnalysis, guruData, wajib]);
+  const dasar = mode === "jjm" ? jjmKurang : estimasiRows;
+  const nilai = (r) => (mode === "jjm" ? r.jjmTercatat : r.estimasi);
   const tampil = dasar.filter((r) => (!fKab || r.kabkota === fKab) && (!q || (r.nama || "").toLowerCase().includes(q.toLowerCase()) || r.madrasah.toLowerCase().includes(q.toLowerCase()) || (r.mapel || "").toLowerCase().includes(q.toLowerCase())));
+  const kabList = [...new Set(dasar.map((r) => r.kabkota))].sort();
   const PER = 25, maxHal = Math.max(0, Math.ceil(tampil.length / PER) - 1), h = Math.min(hal, maxHal);
-  const ekspor = () => exportData(tampil, `Beban_Mengajar_Kurang_${wajib}_Jam.xlsx`, (r) => ({
+  const pctTerisi = guruNK.length ? Math.round((terisi.length / guruNK.length) * 100) : 0;
+  const ekspor = () => exportData(tampil, mode === "jjm" ? `JJM_Kurang_${wajib}_Jam_Tercatat.xlsx` : `Indikasi_Jam_Kurang_Estimasi.xlsx`, (r) => ({
     "Kab/Kota": r.kabkota, Madrasah: r.madrasah, Jenjang: r.jenjang, NSM: r.nsm, Nama: r.nama, "NIP/NUPTK": r.nip || "",
-    "L/P": r.jenisKelamin === "P" ? "P" : "L", Status: r.status || "", "Mapel (Data Guru)": r.mapel, "Baris Analisis": r.mapelBaris,
-    Sertifikasi: r.sertifikasi ? "Sudah" : "Belum", "Rombel": r.rombel, "Jam Mapel di Madrasah": r.jamMapel, "Jumlah Guru Mapel": r.jumlahGuruMapel,
-    "Estimasi Jam/Guru": r.estimasi, "JJM Tercatat (Data Guru)": r.jjmTercatat ?? "", "Kekurangan Jam": Math.max(0, Math.round((wajib - r.estimasi) * 10) / 10)
+    "L/P": r.jenisKelamin === "P" ? "P" : "L", Status: r.status || "", Mapel: r.mapel,
+    [mode === "jjm" ? "JJM Tercatat" : "Estimasi Jam/Guru (indikatif)"]: nilai(r)
   }));
   return (
     <Card className="p-4 border-amber-200">
@@ -6015,53 +6099,55 @@ function BebanMengajarPanel({ mapelAnalysis, guruData, settings }) {
         <div>
           <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="alert" size={16} /> Beban Mengajar di Bawah {wajib} Jam</h3>
           <p className="text-xs text-stone-500 mt-0.5 max-w-3xl">
-            Estimasi = jam mapel di madrasah ÷ jumlah guru mapel itu. Guru Kelas MI dihitung setara {wajib} jam per rombel, guru Fisika/Kimia/Biologi dan rumpun IPS ikut memikul jam IPA/IPS Kls 10, BK tidak dihitung.
-            Ini <strong>penyaring awal</strong> untuk verifikasi TPG — guru bisa saja menambah jam di madrasah lain (tugas tambahan/ekuivalensi), jadi cek SKMT sebelum mengambil keputusan.
+            Dasar yang sah adalah <strong>JJM tercatat</strong> (SKMT/EMIS) — sudah memuat jam di madrasah/sekolah lain, tugas tambahan yang diekuivalenkan (wakamad, kepala lab/perpustakaan, wali kelas, dst.),
+            dan jam muatan lokal/kekhususan madrasah. Hitungan dari struktur kurikulum saja <strong>tidak bisa</strong> dipakai menilai TPG per orang.
           </p>
         </div>
-        <div className="flex gap-2">
-          <button onClick={() => setBuka((b) => !b)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">{buka ? "Sembunyikan" : `Tampilkan (${dasar.length} guru)`}</button>
+        <div className="flex gap-2 items-center">
+          <select className={inputCls + " w-56 text-xs"} value={mode} onChange={(e) => { setMode(e.target.value); setHal(0); setFKab(""); }}>
+            <option value="jjm">JJM tercatat (dasar TPG)</option>
+            <option value="estimasi">Estimasi kurikulum (indikatif saja)</option>
+          </select>
+          <button onClick={() => setBuka((b) => !b)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">{buka ? "Sembunyikan" : `Tampilkan (${dasar.length})`}</button>
           <button onClick={ekspor} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1"><Icon name="download" size={12} /> Excel</button>
         </div>
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3">
-        <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5"><p className="text-[10px] uppercase text-amber-700">Guru bersertifikat &lt; {wajib} jam</p><p className="text-lg font-bold text-amber-800">{semua.filter((r) => r.sertifikasi).length}</p></div>
-        <div className="rounded-lg bg-rose-50 border border-rose-200 p-2.5"><p className="text-[10px] uppercase text-rose-700">Di bawah 12 jam (bersertifikat)</p><p className="text-lg font-bold text-rose-800">{semua.filter((r) => r.sertifikasi && r.estimasi < 12).length}</p></div>
-        <div className="rounded-lg bg-stone-50 border border-stone-200 p-2.5"><p className="text-[10px] uppercase text-stone-500">Semua guru &lt; {wajib} jam</p><p className="text-lg font-bold text-stone-700">{semua.length}</p></div>
-        <div className="rounded-lg bg-stone-50 border border-stone-200 p-2.5"><p className="text-[10px] uppercase text-stone-500">Madrasah terdampak</p><p className="text-lg font-bold text-stone-700">{new Set(dasar.map((r) => r.madrasah + r.kabkota)).size}</p></div>
-      </div>
-      {buka && (
+      {mode === "jjm" ? (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-3">
+          <div className="rounded-lg bg-stone-50 border border-stone-200 p-2.5"><p className="text-[10px] uppercase text-stone-500">Guru dengan JJM terisi di Data Guru</p><p className="text-lg font-bold text-stone-700">{terisi.length.toLocaleString("id-ID")} <span className="text-xs font-normal text-stone-500">dari {guruNK.length.toLocaleString("id-ID")} ({pctTerisi}%)</span></p></div>
+          <div className="rounded-lg bg-stone-50 border border-stone-200 p-2.5"><p className="text-[10px] uppercase text-stone-500">Bersertifikat dengan JJM terisi</p><p className="text-lg font-bold text-stone-700">{sertifTerisi.length.toLocaleString("id-ID")} <span className="text-xs font-normal text-stone-500">dari {sertif.length.toLocaleString("id-ID")}</span></p></div>
+          <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5"><p className="text-[10px] uppercase text-amber-700">Bersertifikat, JJM tercatat &lt; {wajib}</p><p className="text-lg font-bold text-amber-800">{jjmKurang.length.toLocaleString("id-ID")}</p></div>
+        </div>
+      ) : (
+        <p className="mt-3 text-xs p-2.5 rounded-lg bg-stone-50 border border-stone-200 text-stone-600">
+          Mode estimasi hanya menunjukkan <strong>madrasah/mapel yang jam kurikulumnya tidak cukup dibagi ke semua guru yang tercatat</strong> — artinya indikasi kelebihan guru atau guru yang mencari jam di tempat lain.
+          Angkanya jauh lebih besar dari kenyataan karena tidak memuat tugas tambahan, jam di satminkal lain, dan muatan lokal. <strong>Jangan dipakai untuk menilai TPG per orang.</strong>
+        </p>
+      )}
+      {mode === "jjm" && terisi.length === 0 && (
+        <p className="mt-3 text-xs p-2.5 rounded-lg bg-sky-50 border border-sky-200 text-sky-800">
+          Kolom Jam Mengajar di Data Guru masih kosong untuk semua guru, jadi belum ada yang bisa dinilai. Isi lewat impor ulang Data Guru dengan kolom <strong>Jam Mengajar</strong> (atau JJM / Jumlah Jam Mengajar / Total JJM) dari rekap SKMT atau EMIS GTK.
+        </p>
+      )}
+      {buka && dasar.length > 0 && (
         <div className="mt-4 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
-            <label className="text-xs flex items-center gap-1.5"><input type="checkbox" checked={hanyaSertif} onChange={(e) => { setHanyaSertif(e.target.checked); setHal(0); }} /> Hanya guru bersertifikat (terkait TPG)</label>
             <select className={inputCls + " w-48"} value={fKab} onChange={(e) => { setFKab(e.target.value); setHal(0); }}>
               <option value="">Semua Kab/Kota</option>
-              {perKab.map((k) => <option key={k.kabkota} value={k.kabkota}>{k.kabkota} ({k.guru})</option>)}
+              {kabList.map((k) => <option key={k} value={k}>{k} ({dasar.filter((r) => r.kabkota === k).length})</option>)}
             </select>
             <input className={inputCls + " w-56"} placeholder="Cari nama / madrasah / mapel" value={q} onChange={(e) => { setQ(e.target.value); setHal(0); }} />
           </div>
-          {!fKab && !q && (
-            <div className="overflow-x-auto"><table className="w-full text-xs">
-              <thead className="text-stone-500 bg-stone-50"><tr><th className="text-left px-2 py-1.5">Kab/Kota</th><th className="text-right px-2">Guru</th><th className="text-right px-2">Bersertifikat</th><th className="text-right px-2">&lt; 12 jam</th><th className="text-right px-2">Madrasah</th></tr></thead>
-              <tbody>{perKab.map((k) => (
-                <tr key={k.kabkota} className="border-t border-stone-100 hover:bg-stone-50 cursor-pointer" onClick={() => setFKab(k.kabkota)}>
-                  <td className="px-2 py-1 text-[#0B4D3E] underline decoration-dotted">{k.kabkota}</td><td className="text-right px-2">{k.guru}</td><td className="text-right px-2">{k.sertif}</td><td className="text-right px-2 text-rose-700">{k.berat}</td><td className="text-right px-2">{k.madrasah.size}</td>
-                </tr>))}</tbody>
-            </table></div>
-          )}
           <div className="overflow-x-auto"><table className="w-full text-xs">
             <thead className="text-stone-500 bg-stone-50"><tr>
-              <th className="text-left px-2 py-1.5">Madrasah</th><th className="text-left px-2">Nama</th><th className="text-left px-2">Mapel</th><th className="text-left px-2">Status</th><th className="text-center px-2">Sertif.</th>
-              <th className="text-right px-2" title="Jam mapel di madrasah / jumlah guru">Jam Mapel / Guru</th><th className="text-right px-2">Estimasi</th><th className="text-right px-2">JJM Tercatat</th>
+              <th className="text-left px-2 py-1.5">Madrasah</th><th className="text-left px-2">Nama</th><th className="text-left px-2">Mapel</th><th className="text-left px-2">Status</th>
+              <th className="text-right px-2">{mode === "jjm" ? "JJM Tercatat" : "Estimasi (indikatif)"}</th>
             </tr></thead>
             <tbody>{tampil.slice(h * PER, h * PER + PER).map((r, i) => (
               <tr key={i} className="border-t border-stone-100">
                 <td className="px-2 py-1">{r.madrasah}<span className="text-stone-400"> · {r.kabkota}</span></td>
                 <td className="px-2 font-medium">{r.nama}</td><td className="px-2">{r.mapel}</td><td className="px-2 text-stone-500">{r.status || "-"}</td>
-                <td className="text-center px-2">{r.sertifikasi ? "✓" : "–"}</td>
-                <td className="text-right px-2 text-stone-500">{r.jamMapel} / {r.jumlahGuruMapel}</td>
-                <td className={`text-right px-2 font-semibold ${r.estimasi < 12 ? "text-rose-700" : "text-amber-700"}`}>{r.estimasi}</td>
-                <td className="text-right px-2 text-stone-500">{r.jjmTercatat ?? "-"}</td>
+                <td className={`text-right px-2 font-semibold ${nilai(r) < 12 ? "text-rose-700" : "text-amber-700"}`}>{nilai(r)}</td>
               </tr>))}</tbody>
           </table></div>
           {tampil.length > PER && (
@@ -6144,6 +6230,236 @@ function MapelAnalysisTab({ mapelAnalysis, rombelData, guruData, setGuruData, se
 }
 
 /* ============================== REKOMENDASI MUTASI TAB ============================== */
+/* ============================== CEK FORMASI MUTASI ==============================
+   Dasar objektif menerima/menolak permohonan mutasi guru: apakah di madrasah tujuan masih ada kekurangan guru
+   untuk mapel itu (TERSEDIA) atau sudah terpenuhi (TIDAK TERSEDIA), dan apa dampaknya bagi madrasah asal.
+   Sumber angka = analisis Kebutuhan per Mapel (rombel EMIS × JTM struktur kurikulum ÷ 24; isian manual madrasah
+   diutamakan bila ada; kepala madrasah tidak dihitung). Bisa dicetak sebagai lembar hasil pengecekan. */
+function barisMapelUntuk(jenjang, mapel, tugas) {
+  const n = norm(mapel);
+  if (!n) return "";
+  if (PAI_MAPEL_CLUSTER.map(norm).includes(n) || mapel === GURU_PAI_LABEL) return GURU_PAI_LABEL;
+  if (jenjang === "MI" && (mapel === GURU_KELAS_LABEL || GURU_KELAS_MAPEL_CLUSTER_MI.map(norm).includes(n) || isGuruKelasTugas(tugas) || n === "guru kelas")) return GURU_KELAS_LABEL;
+  return kanonMapelJenjang(jenjang, mapel);
+}
+function CekFormasiTab({ mapelAnalysis, guruData, rombelData, settings, activeYear }) {
+  const [qGuru, setQGuru] = useState("");
+  const [guru, setGuru] = useState(null);
+  const [tujuan, setTujuan] = useState("");
+  const [mapelTujuan, setMapelTujuan] = useState("");
+  const [pemohon, setPemohon] = useState("");
+  const [petugas, setPetugas] = useState(() => { try { return JSON.parse(localStorage.getItem("peta_cekformasi_petugas") || "{}"); } catch { return {}; } });
+  const simpanPetugas = (p) => { setPetugas(p); try { localStorage.setItem("peta_cekformasi_petugas", JSON.stringify(p)); } catch {} };
+
+  const hasilCari = useMemo(() => {
+    const q = qGuru.trim().toLowerCase();
+    if (q.length < 3) return [];
+    return guruData.filter((g) => (g.nama || "").toLowerCase().includes(q) || String(g.nip || "").includes(q) || String(g.pegId || "").includes(q)).slice(0, 12);
+  }, [qGuru, guruData]);
+
+  const madrasahOptions = useMemo(() => {
+    const map = {};
+    rombelData.forEach((r) => {
+      if (!MAPEL_JENJANG_LIST.includes(r.jenjang)) return;
+      const key = regKey(r.nsm, r.madrasah, r.kabkota);
+      if (!map[key]) map[key] = { key, madrasah: r.madrasah, nsm: r.nsm, kabkota: r.kabkota, jenjang: r.jenjang };
+    });
+    return Object.values(map).sort((a, b) => a.madrasah.localeCompare(b.madrasah));
+  }, [rombelData]);
+  const madTujuan = madrasahOptions.find((m) => m.key === tujuan);
+
+  const mapelAsalBaris = guru ? barisMapelUntuk(guru.jenjang, guru.mapel, guru.tugas) : "";
+  const rowsDi = (key, jenjang) => mapelAnalysis.filter((r) => regKey(r.nsm, r.madrasah, r.kabkota) === key && r.jenjang === jenjang);
+  const rowAsal = guru ? rowsDi(regKey(guru.nsm, guru.madrasah, guru.kabkota), guru.jenjang).find((r) => r.mapel === mapelAsalBaris) : null;
+  const rowsTujuan = madTujuan ? rowsDi(madTujuan.key, madTujuan.jenjang) : [];
+  const opsiMapelTujuan = rowsTujuan.map((r) => r.mapel).sort();
+
+  // Mapel tujuan otomatis mengikuti mapel guru (lintas jenjang: guru MTs/MA mapel guru-kelas → Guru Kelas di MI)
+  useEffect(() => {
+    if (!madTujuan) return;
+    let saran = guru ? barisMapelUntuk(madTujuan.jenjang, guru.mapel, guru.tugas) : "";
+    if (guru && guru.jenjang === "MI" && mapelAsalBaris === GURU_KELAS_LABEL && madTujuan.jenjang !== "MI") saran = "";
+    setMapelTujuan(opsiMapelTujuan.includes(saran) ? saran : "");
+  }, [tujuan, guru && guru.id]);
+
+  const rowTujuan = rowsTujuan.find((r) => r.mapel === mapelTujuan);
+  const kurangTujuan = rowTujuan && rowTujuan.selisih < 0 ? Math.ceil(-rowTujuan.selisih) : 0;
+  const tersedia = !!rowTujuan && kurangTujuan > 0;
+  const samaMadrasah = guru && madTujuan && regKey(guru.nsm, guru.madrasah, guru.kabkota) === madTujuan.key;
+  const asalSetelah = rowAsal ? Math.round((rowAsal.selisih - 1) * 10) / 10 : null;
+  const asalJadiKurang = rowAsal && asalSetelah < 0 && rowAsal.selisih >= 0;
+  const asalSudahKurang = rowAsal && rowAsal.selisih < 0;
+  const lintasMapel = guru && mapelTujuan && barisMapelUntuk(madTujuan ? madTujuan.jenjang : guru.jenjang, guru.mapel, guru.tugas) !== mapelTujuan;
+
+  // Alternatif: madrasah lain di kab/kota yang sama (dan seluruh provinsi) yang kekurangan mapel ini
+  const alternatif = useMemo(() => {
+    if (!mapelTujuan || !madTujuan) return [];
+    return mapelAnalysis.filter((r) => r.jenjang === madTujuan.jenjang && r.mapel === mapelTujuan && r.selisih <= -1 && regKey(r.nsm, r.madrasah, r.kabkota) !== madTujuan.key)
+      .sort((a, b) => (a.kabkota === madTujuan.kabkota ? 0 : 1) - (b.kabkota === madTujuan.kabkota ? 0 : 1) || a.selisih - b.selisih).slice(0, 10);
+  }, [mapelTujuan, madTujuan, mapelAnalysis]);
+  const mapelKurangDiTujuan = rowsTujuan.filter((r) => r.selisih <= -1).sort((a, b) => a.selisih - b.selisih);
+
+  const today = new Date();
+  const tgl = `${today.getDate()} ${["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"][today.getMonth()]} ${today.getFullYear()}`;
+  const fmt = (v) => (v === null || v === undefined ? "-" : (Math.round(v * 10) / 10).toLocaleString("id-ID"));
+  const td = { border: "1px solid #000", padding: "3px 6px" };
+  const tdc = { ...td, textAlign: "center" };
+  const th = { ...tdc, background: "#f2f2f2", fontWeight: 700 };
+
+  return (
+    <div className="space-y-4">
+      <style>{`
+        @media print {
+          body * { visibility: hidden; }
+          #print-formasi, #print-formasi * { visibility: visible; }
+          #print-formasi { position: absolute; left: 0; top: 0; width: 100%; }
+          #print-formasi, #print-formasi * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          .no-print { display: none !important; }
+          @page { size: A4 portrait; margin: 14mm; }
+        }
+      `}</style>
+      <Card className="p-5 no-print">
+        <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="check" size={16} /> Cek Formasi Mutasi Guru</h3>
+        <p className="text-xs text-stone-500 mt-1 mb-4 max-w-3xl">
+          Pengecekan ketersediaan formasi di madrasah tujuan sebagai <strong>dasar objektif</strong> menerima atau menolak permohonan mutasi.
+          Formasi dinyatakan <strong>TERSEDIA</strong> bila madrasah tujuan masih kekurangan guru mapel tersebut, dan <strong>TIDAK TERSEDIA</strong> bila kebutuhannya sudah terpenuhi atau mapel itu tidak diajarkan di sana.
+        </p>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="space-y-2">
+            <p className="text-xs font-semibold text-stone-500 uppercase tracking-wide">1. Guru yang mengajukan mutasi</p>
+            {guru ? (
+              <div className="p-3 rounded-lg border border-stone-200 bg-stone-50 text-sm">
+                <div className="flex justify-between gap-2"><p className="font-semibold">{guru.nama}</p><button onClick={() => { setGuru(null); setQGuru(""); }} className="text-xs text-stone-500 hover:text-rose-600">ganti</button></div>
+                <p className="text-xs text-stone-600">{labelNomorPegawai(guru.nip)} {guru.nip || "-"} · {guru.statusKepegawaian || "-"} · Sertifikasi: {guru.sertifikasi || "-"}</p>
+                <p className="text-xs text-stone-600">{guru.madrasah} ({guru.jenjang}) — {guru.kabkota}</p>
+                <p className="text-xs text-stone-600">Mapel: <strong>{guru.mapel || "-"}</strong>{mapelAsalBaris && mapelAsalBaris !== guru.mapel ? ` → dihitung sebagai ${mapelAsalBaris}` : ""}{guru.tugas ? ` · Tugas: ${guru.tugas}` : ""}</p>
+              </div>
+            ) : (
+              <>
+                <input className={inputCls} placeholder="Ketik nama, NIP, atau PEG ID (min. 3 karakter)" value={qGuru} onChange={(e) => setQGuru(e.target.value)} />
+                {hasilCari.length > 0 && (
+                  <div className="border border-stone-200 rounded-lg divide-y divide-stone-100 max-h-64 overflow-y-auto">
+                    {hasilCari.map((g) => (
+                      <button key={g.id} onClick={() => setGuru(g)} className="w-full text-left px-3 py-1.5 hover:bg-stone-50 text-xs">
+                        <span className="font-medium">{g.nama}</span> <span className="text-stone-400">· {g.mapel || "-"} · {g.madrasah} ({g.jenjang}) · {g.kabkota}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {qGuru.trim().length >= 3 && hasilCari.length === 0 && <p className="text-xs text-stone-400">Tidak ditemukan di Data Guru TA aktif.</p>}
+              </>
+            )}
+            <Field label="Pemohon / pihak yang meminta (opsional, tampil di lembar cetak)">
+              <input className={inputCls} placeholder="mis. Yang bersangkutan / Kepala MTsN ... / surat nomor ..." value={pemohon} onChange={(e) => setPemohon(e.target.value)} />
+            </Field>
+          </div>
+          <div className="space-y-2">
+            <p className="text-xs font-semibold text-stone-500 uppercase tracking-wide">2. Madrasah tujuan</p>
+            <MadrasahPicker options={madrasahOptions} value={tujuan} onChange={setTujuan} />
+            <Field label="Mapel / posisi di madrasah tujuan">
+              <select className={inputCls} value={mapelTujuan} onChange={(e) => setMapelTujuan(e.target.value)}>
+                <option value="">— pilih —</option>
+                {opsiMapelTujuan.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </Field>
+            {guru && madTujuan && !mapelTujuan && <p className="text-xs text-rose-600">Mapel guru ({guru.mapel || "-"}) tidak ada dalam struktur kurikulum {madTujuan.jenjang} di madrasah tujuan — formasi untuk mapel ini tidak tersedia.</p>}
+          </div>
+        </div>
+      </Card>
+
+      {madTujuan && (mapelTujuan || guru) && (
+        <Card className="p-0 overflow-hidden">
+          <div className="no-print flex justify-end gap-2 p-3 border-b border-stone-100 bg-stone-50">
+            <button onClick={() => window.print()} className="px-3 py-1.5 text-xs rounded-lg bg-[#0B4D3E] text-white hover:bg-[#0d5c4a] flex items-center gap-1.5"><Icon name="printer" size={13} /> Cetak / Simpan PDF</button>
+          </div>
+          <div id="print-formasi" className="bg-white p-8 text-[11px] leading-snug text-stone-900 mx-auto" style={{ maxWidth: 820, fontFamily: "Arial, Helvetica, sans-serif" }}>
+            <div className="text-center mb-3 pb-2" style={{ borderBottom: "2px solid #000" }}>
+              <p className="font-bold text-[12px] uppercase">Kantor Wilayah Kementerian Agama Provinsi Aceh</p>
+              <p className="text-[11px]">Bidang Pendidikan Madrasah</p>
+              <h2 className="font-bold text-[14px] uppercase tracking-wide mt-2">Hasil Pengecekan Ketersediaan Formasi Guru</h2>
+              <p className="text-[10.5px]">Tahun Pelajaran {(activeYear || "").replace(/^TA\s*/i, "")} · dicek {tgl}</p>
+            </div>
+
+            {/* Putusan */}
+            <div className="my-4 text-center p-3" style={{ border: "2px solid " + (tersedia ? "#047857" : "#b91c1c"), background: tersedia ? "#ecfdf5" : "#fef2f2" }}>
+              <p className="text-[10.5px] uppercase tracking-wide">Status formasi {mapelTujuan || (guru ? guru.mapel : "")} di {madTujuan.madrasah}</p>
+              <p className="font-bold text-[20px]" style={{ color: tersedia ? "#047857" : "#b91c1c" }}>{samaMadrasah ? "MADRASAH ASAL = TUJUAN" : tersedia ? "TERSEDIA" : "TIDAK TERSEDIA"}</p>
+              <p className="text-[11px]">
+                {!rowTujuan ? `Mapel ini tidak termasuk struktur kurikulum ${madTujuan.jenjang} di madrasah tujuan, sehingga tidak ada kebutuhan guru untuk mapel tersebut.`
+                  : tersedia ? `Madrasah tujuan masih kekurangan ${kurangTujuan} guru ${rowTujuan.mapel}.`
+                  : `Kebutuhan guru ${rowTujuan.mapel} di madrasah tujuan sudah terpenuhi${rowTujuan.selisih > 0 ? ` dan tercatat lebih ${Math.floor(rowTujuan.selisih)} guru` : ""}.`}
+              </p>
+            </div>
+
+            <p className="font-bold mb-1 text-[10.5px] uppercase">A. Identitas</p>
+            <table className="w-full mb-3"><tbody>
+              {guru && <>
+                <tr><td className="py-[2px] w-40">Nama Guru</td><td className="w-3">:</td><td className="font-semibold">{guru.nama}</td></tr>
+                <tr><td className="py-[2px]">{labelNomorPegawai(guru.nip)}</td><td>:</td><td>{guru.nip || "-"}</td></tr>
+                <tr><td className="py-[2px]">Status / Sertifikasi</td><td>:</td><td>{guru.statusKepegawaian || "-"} / {guru.sertifikasi || "-"}</td></tr>
+                <tr><td className="py-[2px]">Mapel</td><td>:</td><td>{guru.mapel || "-"}</td></tr>
+                <tr><td className="py-[2px]">Madrasah Asal</td><td>:</td><td>{guru.madrasah} ({guru.jenjang}) — {guru.kabkota}</td></tr>
+              </>}
+              <tr><td className="py-[2px] w-40">Madrasah Tujuan</td><td className="w-3">:</td><td className="font-semibold">{madTujuan.madrasah} ({madTujuan.jenjang}) — {madTujuan.kabkota}</td></tr>
+              {pemohon && <tr><td className="py-[2px]">Pemohon</td><td>:</td><td>{pemohon}</td></tr>}
+            </tbody></table>
+
+            <p className="font-bold mb-1 text-[10.5px] uppercase">B. Rincian Perhitungan</p>
+            <table className="w-full border-collapse mb-1 text-[10.5px]">
+              <thead><tr><th style={th}>Madrasah</th><th style={th}>Mapel</th><th style={th}>Rombel</th><th style={th}>Jam/Mgg</th><th style={th}>Kebutuhan</th><th style={th}>Guru Ada</th><th style={th}>Selisih</th><th style={th}>Bila mutasi disetujui</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td style={td}>Tujuan: {madTujuan.madrasah}</td><td style={td}>{rowTujuan ? rowTujuan.mapel : (mapelTujuan || (guru && guru.mapel) || "-")}</td>
+                  <td style={tdc}>{rowTujuan ? rowTujuan.rombel : "-"}</td><td style={tdc}>{rowTujuan ? rowTujuan.jamMgg : "-"}</td>
+                  <td style={tdc}>{rowTujuan ? fmt(rowTujuan.kebutuhanEfektif) : 0}</td><td style={tdc}>{rowTujuan ? fmt(rowTujuan.tersedia) : "-"}</td>
+                  <td style={{ ...tdc, fontWeight: 700, color: rowTujuan && rowTujuan.selisih < 0 ? "#b91c1c" : "#000" }}>{rowTujuan ? (rowTujuan.selisih > 0 ? "+" : "") + fmt(rowTujuan.selisih) : "-"}</td>
+                  <td style={tdc}>{rowTujuan ? ((rowTujuan.selisih + 1 > 0 ? "+" : "") + fmt(rowTujuan.selisih + 1)) + (rowTujuan.selisih + 1 > 0 ? " (berlebih)" : "") : "-"}</td>
+                </tr>
+                {guru && rowAsal && !samaMadrasah && (
+                  <tr>
+                    <td style={td}>Asal: {guru.madrasah}</td><td style={td}>{rowAsal.mapel}</td>
+                    <td style={tdc}>{rowAsal.rombel}</td><td style={tdc}>{rowAsal.jamMgg}</td>
+                    <td style={tdc}>{fmt(rowAsal.kebutuhanEfektif)}</td><td style={tdc}>{fmt(rowAsal.tersedia)}</td>
+                    <td style={{ ...tdc, fontWeight: 700 }}>{(rowAsal.selisih > 0 ? "+" : "") + fmt(rowAsal.selisih)}</td>
+                    <td style={{ ...tdc, color: asalSetelah < 0 ? "#b91c1c" : "#000" }}>{(asalSetelah > 0 ? "+" : "") + fmt(asalSetelah)}{asalSetelah < 0 ? " (kurang)" : ""}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+            <p className="text-[9.5px] text-stone-600 mb-3">Kebutuhan = jumlah rombel × jam pelajaran struktur kurikulum ÷ 24 jam. Selisih negatif = kekurangan guru; positif = kelebihan. Kepala madrasah tidak dihitung sebagai guru mapel. Isian resmi madrasah di PETA diutamakan bila ada.</p>
+
+            <p className="font-bold mb-1 text-[10.5px] uppercase">C. Catatan</p>
+            <ol className="list-decimal pl-5 mb-3 space-y-0.5">
+              {samaMadrasah && <li>Madrasah tujuan sama dengan madrasah asal.</li>}
+              {!tersedia && !samaMadrasah && <li>Permohonan mutasi ke madrasah tujuan untuk mapel ini <strong>tidak dapat diproses</strong> karena formasinya tidak tersedia; penambahan guru akan menimbulkan kelebihan guru dan berisiko pada pemenuhan beban kerja 24 jam (TPG) guru yang sudah ada.</li>}
+              {tersedia && <li>Formasi tersedia. Proses mutasi tetap mengikuti ketentuan kepegawaian yang berlaku (persetujuan pejabat berwenang, linearitas sertifikat pendidik, dan kelengkapan berkas).</li>}
+              {guru && asalJadiKurang && <li>Bila disetujui, madrasah asal <strong>akan kekurangan</strong> guru {rowAsal.mapel}; diperlukan pengganti sebelum mutasi diproses.</li>}
+              {guru && asalSudahKurang && !samaMadrasah && <li>Madrasah asal <strong>sudah kekurangan</strong> guru {rowAsal.mapel} ({fmt(rowAsal.selisih)}); kepindahan akan memperbesar kekurangan.</li>}
+              {guru && lintasMapel && mapelTujuan && <li>Mapel di madrasah tujuan ({mapelTujuan}) berbeda dengan mapel guru ({guru.mapel || "-"}); pastikan linearitas sertifikat pendidik.</li>}
+              {!tersedia && mapelKurangDiTujuan.length > 0 && <li>Mapel yang masih kekurangan guru di madrasah tujuan: {mapelKurangDiTujuan.slice(0, 6).map((r) => `${r.mapel} (${Math.ceil(-r.selisih)})`).join(", ")}.</li>}
+              {!tersedia && alternatif.length > 0 && <li>Alternatif madrasah {madTujuan.jenjang} yang masih kekurangan guru {mapelTujuan}: {alternatif.slice(0, 5).map((r) => `${r.madrasah} — ${r.kabkota} (kurang ${Math.ceil(-r.selisih)})`).join("; ")}.</li>}
+              <li>Hasil ini berdasarkan data EMIS yang diimpor ke PETA-GTK Aceh untuk TA {(activeYear || "").replace(/^TA\s*/i, "")} dan berlaku sampai ada pemutakhiran data.</li>
+            </ol>
+
+            <div className="flex justify-end mt-6">
+              <div className="text-center text-[11px] w-64">
+                <p>Banda Aceh, {tgl}</p>
+                <input className="no-print w-full text-center border-b border-dashed border-stone-300 text-[11px] mt-1" placeholder="Jabatan (mis. Ketua Tim GTK)" value={petugas.jabatan || ""} onChange={(e) => simpanPetugas({ ...petugas, jabatan: e.target.value })} />
+                <p className="hidden print:block">{petugas.jabatan || "Pemeriksa"}</p>
+                <div style={{ height: 56 }}></div>
+                <input className="no-print w-full text-center border-b border-dashed border-stone-300 font-semibold text-[11px]" placeholder="Nama pemeriksa" value={petugas.nama || ""} onChange={(e) => simpanPetugas({ ...petugas, nama: e.target.value })} />
+                <input className="no-print w-full text-center border-b border-dashed border-stone-300 text-[11px] mt-1" placeholder="NIP" value={petugas.nip || ""} onChange={(e) => simpanPetugas({ ...petugas, nip: e.target.value })} />
+                <p className="hidden print:block font-semibold underline">{petugas.nama || "____________________"}</p>
+                <p className="hidden print:block">NIP. {petugas.nip || "____________________"}</p>
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}
+
 function RekomendasiMutasiTab({ mapelAnalysis }) {
   const [filterJenjang, setFilterJenjang] = useState("");
   const [filterKab, setFilterKab] = useState("");
@@ -6700,12 +7016,16 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
       const kebutuhanFinal = isian && isian.kebutuhanManual !== "" && isian.kebutuhanManual !== undefined ? Number(isian.kebutuhanManual) : r.kebutuhan;
       // Linearitas (MA): Jlh tetap guru riil per mapel; kurang/lebih memperhitungkan guru Fisika/Kimia/Biologi yang
       // mengampu IPA Kls 10 (dan rumpun IPS) — dijelaskan di kolom Ket.
-      const geser = isianHasData ? 0 : (r.pinjamMasuk || 0) - (r.pinjamKeluar || 0);
-      const selisihFinal = jmlFinal + geser - kebutuhanFinal;
-      const ket = isianHasData ? "" : ketLinearitas(r);
+      // Tanpa isian manual: pakai r.tersedia = kapasitas efektif (ekuivalensi KMA 736/2026) + penyesuaian linearitas.
+      // Kurang dibulatkan ke atas, lebih dibulatkan ke bawah — supaya tidak mengklaim kelebihan guru yang belum utuh.
+      const selisihFinal = isianHasData ? jmlFinal - kebutuhanFinal : r.tersedia - kebutuhanFinal;
+      const ketTugas = isianHasData || !r.tugasTambahan || !r.tugasTambahan.length ? "" :
+        Object.entries(r.tugasTambahan.reduce((m, t) => { const k = singkatTugas(t.tugas[0]) + " (" + (24 - t.jtm) + " jam)"; m[k] = (m[k] || 0) + 1; return m; }, {}))
+          .map(([k, n]) => `${n} ${k}`).join(", ");
+      const ket = isianHasData ? "" : [ketTugas ? "Tugas tambahan: " + ketTugas : "", ketLinearitas(r)].filter(Boolean).join("; ");
       return {
         ...r, gender, jamMgg, totalJam, isian, isianHasData, jmlFinal, kebutuhanFinal, ket,
-        kurang: selisihFinal < 0 ? Math.abs(selisihFinal) : 0, lebih: selisihFinal > 0 ? selisihFinal : 0
+        kurang: selisihFinal < 0 ? Math.ceil(Math.round(-selisihFinal * 10) / 10) : 0, lebih: selisihFinal > 0 ? Math.floor(Math.round(selisihFinal * 10) / 10) : 0
       };
     });
 
@@ -6853,12 +7173,14 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
                       {daftar.length === 0 ? <p className="text-stone-400 italic">Tidak ada.</p> : (
                         <table className="w-full text-[10px]"><thead className="text-stone-500"><tr>
                           <th className="text-left font-medium py-0.5 w-6">No</th><th className="text-left font-medium">Nama</th><th className="text-left font-medium">NIP / NUPTK</th>
-                          <th className="text-left font-medium">L/P</th><th className="text-left font-medium">Status</th><th className="text-left font-medium">Mapel (Data Guru)</th><th className="text-left font-medium">Sertifikasi</th>
+                          <th className="text-left font-medium">L/P</th><th className="text-left font-medium">Status</th><th className="text-left font-medium">Mapel (Data Guru)</th><th className="text-left font-medium">Tugas Tambahan</th><th className="text-right font-medium">Kapasitas Mengajar</th><th className="text-left font-medium pl-2">Sertifikasi</th>
                         </tr></thead><tbody>
                           {daftar.map((g, k) => (
                             <tr key={g.id || k} className="border-t border-stone-200">
                               <td className="py-0.5">{k + 1}</td><td className="font-medium">{g.nama}</td><td>{g.nip || "-"}</td>
-                              <td>{g.jenisKelamin === "P" ? "P" : "L"}</td><td>{g.statusKepegawaian || "-"}</td><td>{g.mapel}</td><td>{g.sertifikasi || "-"}</td>
+                              <td>{g.jenisKelamin === "P" ? "P" : "L"}</td><td>{g.statusKepegawaian || "-"}</td><td>{g.mapel}</td>
+                              {(() => { const ek = ekuivalensiGuru(g, settings); return (<><td className={ek.jtm ? "text-amber-700" : "text-stone-400"}>{ek.tugas.length ? ek.tugas.map(singkatTugas).join(", ") + ` (${ek.jtm} JTM)` : "-"}</td><td className="text-right">{(settings.bebanWajib || 24) - ek.jtm} jam</td></>); })()}
+                              <td className="pl-2">{g.sertifikasi || "-"}</td>
                             </tr>
                           ))}
                         </tbody></table>
@@ -8125,6 +8447,52 @@ function PengingatCadangan({ onBuka }) {
     </div>
   );
 }
+function EkuivalensiCard({ form, setForm, onSave }) {
+  const list = form.ekuivalensiTugas || EKUIVALENSI_DEFAULT;
+  const [ok, setOk] = useState(false);
+  const setList = (l) => setForm({ ...form, ekuivalensiTugas: l });
+  const setRow = (i, k, v) => setList(list.map((r, j) => (j === i ? { ...r, [k]: k === "jtm" ? Number(v) : v } : r)));
+  const polaValid = (p) => { try { new RegExp(p, "i"); return true; } catch { return false; } };
+  return (
+    <Card className="p-5">
+      <h3 className="font-semibold mb-1 font-display">Ekuivalensi Tugas Tambahan (KMA 736 Tahun 2026)</h3>
+      <p className="text-xs text-stone-500 mb-3">
+        Guru dengan tugas tambahan mengajar lebih sedikit jam tatap muka, jadi kapasitasnya menutup kebutuhan mapel ikut berkurang (kapasitas = 24 − JTM ekuivalen).
+        Kelompok <strong>Utama</strong> = ekuivalensi tugas tambahan (12/6 JTM), kelompok <strong>Lain</strong> = tugas tambahan lain; aturan penumpukan diatur di bawah. Kata kunci dicocokkan ke kolom TUGAS di Data Guru
+        (pisahkan beberapa kata kunci dengan <code>|</code>). Mohon cocokkan angka dengan salinan resmi KMA.
+      </p>
+      <label className="text-sm flex items-center gap-2 mb-3">
+        <input type="checkbox" checked={form.pakaiEkuivalensi !== false} onChange={(e) => setForm({ ...form, pakaiEkuivalensi: e.target.checked })} />
+        Perhitungkan ekuivalensi tugas tambahan dalam kebutuhan guru (skenario — bukan formula resmi formasi)
+      </label>
+      <div className="flex flex-wrap items-center gap-4 mb-3 text-sm">
+        <label className="flex items-center gap-2">Batas jumlah JTM kelompok Lain per guru
+          <input type="number" className={inputCls + " w-20 text-right"} value={form.batasEkuivLain ?? 6} onChange={(e) => setForm({ ...form, batasEkuivLain: e.target.value === "" ? "" : Number(e.target.value) })} />
+          <span className="text-xs text-stone-400">(0 = tanpa batas)</span>
+        </label>
+        <label className="flex items-center gap-2"><input type="checkbox" checked={!!form.tumpukEkuivUtama} onChange={(e) => setForm({ ...form, tumpukEkuivUtama: e.target.checked })} /> Tugas Utama boleh ditumpuk dengan tugas Lain</label>
+        <label className="flex items-center gap-2"><input type="checkbox" checked={!!form.ekuivHanyaUtama} onChange={(e) => setForm({ ...form, ekuivHanyaUtama: e.target.checked })} /> Hanya kelompok Utama yang mengurangi kapasitas (wali kelas, piket, dll. diabaikan)</label>
+      </div>
+      <div className="overflow-x-auto"><table className="w-full text-xs">
+        <thead className="text-stone-500 bg-stone-50"><tr><th className="text-left px-2 py-1.5">Tugas Tambahan</th><th className="text-left px-2">Kata kunci di kolom TUGAS</th><th className="px-2 w-16">JTM</th><th className="px-2 w-24">Kelompok</th><th className="w-8"></th></tr></thead>
+        <tbody>{list.map((r, i) => (
+          <tr key={i} className="border-t border-stone-100">
+            <td className="px-1 py-1"><input className={inputCls + " text-xs"} value={r.label} onChange={(e) => setRow(i, "label", e.target.value)} /></td>
+            <td className="px-1"><input className={inputCls + " text-xs font-mono " + (polaValid(r.pola) ? "" : "border-rose-400")} value={r.pola} onChange={(e) => setRow(i, "pola", e.target.value)} /></td>
+            <td className="px-1"><input type="number" className={inputCls + " text-xs text-right"} value={r.jtm} onChange={(e) => setRow(i, "jtm", e.target.value)} /></td>
+            <td className="px-1"><select className={inputCls + " text-xs"} value={r.kelompok} onChange={(e) => setRow(i, "kelompok", e.target.value)}><option value="utama">Utama</option><option value="lain">Lain</option></select></td>
+            <td className="text-center"><button onClick={() => setList(list.filter((_, j) => j !== i))} className="text-stone-300 hover:text-rose-600"><Icon name="trash" size={13} /></button></td>
+          </tr>))}</tbody>
+      </table></div>
+      <div className="flex flex-wrap gap-2 mt-3">
+        <button onClick={() => setList([...list, { label: "Tugas baru", pola: "", jtm: 2, kelompok: "lain" }])} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">+ Tambah baris</button>
+        <button onClick={() => setForm({ ...form, ekuivalensiTugas: null })} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">Kembalikan ke default KMA 736/2026</button>
+        <button onClick={() => { onSave(form); setOk(true); setTimeout(() => setOk(false), 2000); }} className="px-4 py-1.5 text-xs rounded-lg bg-[#0B4D3E] text-white hover:bg-[#0d5c4a]">Simpan Ekuivalensi</button>
+        {ok && <span className="text-xs text-emerald-700 self-center">Tersimpan</span>}
+      </div>
+    </Card>
+  );
+}
 function BackupRestoreCard({ guruList, rombelList, isianList, masterList, profilList, tendikList, pilihanList, pengawasList, siswaInklusiList, settings }) {
   const [lastBackup, setLastBackupState] = useState(() => { try { return localStorage.getItem(BACKUP_KEY); } catch { return null; } });
   const setLastBackup = (v) => { setLastBackupState(v); try { localStorage.setItem(BACKUP_KEY, v); } catch {} };
@@ -8431,6 +8799,7 @@ function PengaturanTab({ settings, onSave, guruList, rombelList, isianList, mast
           <JtmJenjangPanel jenjang={activeJenjang} jenjangTable={form.jtmMapel[activeJenjang]} onChange={(t) => setJtmTable(activeJenjang, t)} />
         </div>
       </Card>
+      <EkuivalensiCard form={form} setForm={setForm} onSave={onSave} />
       <BackupRestoreCard guruList={guruList} rombelList={rombelList} isianList={isianList} masterList={masterList} profilList={profilList} tendikList={tendikList} pilihanList={pilihanList} pengawasList={pengawasList} siswaInklusiList={siswaInklusiList} settings={settings} />
       <BersihkanDataCard guruList={guruList} rombelList={rombelList} isianList={isianList} masterList={masterList} profilList={profilList} tendikList={tendikList} pilihanList={pilihanList} pengawasList={pengawasList} />
       <div className="flex items-center gap-3">
