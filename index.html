@@ -1559,6 +1559,51 @@ function buangSeniDobelJenjang(jenjangTable) {
   return out;
 }
 
+/* Pemilih madrasah dengan saringan Kab/Kota, Jenjang, dan pencarian nama/NSM — dipakai di Isian Kebutuhan Guru & Cetak Dokumen */
+function MadrasahPicker({ options, value, onChange }) {
+  const [fKab, setFKab] = useState("");
+  const [fJenjang, setFJenjang] = useState("");
+  const [fQ, setFQ] = useState("");
+  const kabList = useMemo(() => [...new Set(options.map((m) => m.kabkota).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [options]);
+  const jenjangList = useMemo(() => ["RA", "MI", "MTs", "MA"].filter((j) => options.some((m) => m.jenjang === j)), [options]);
+  const filtered = useMemo(() => {
+    const q = fQ.trim().toLowerCase();
+    return options.filter((m) => (!fKab || m.kabkota === fKab) && (!fJenjang || m.jenjang === fJenjang) &&
+      (!q || (m.madrasah || "").toLowerCase().includes(q) || String(m.nsm || "").includes(q)));
+  }, [options, fKab, fJenjang, fQ]);
+  useEffect(() => {
+    if (filtered.length > 0 && !filtered.some((m) => m.key === value)) onChange(filtered[0].key);
+  }, [filtered]);
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      <Field label="Kab/Kota">
+        <select className={inputCls + " w-44"} value={fKab} onChange={(e) => setFKab(e.target.value)}>
+          <option value="">Semua Kab/Kota</option>
+          {kabList.map((k) => <option key={k} value={k}>{k}</option>)}
+        </select>
+      </Field>
+      <Field label="Jenjang">
+        <select className={inputCls + " w-28"} value={fJenjang} onChange={(e) => setFJenjang(e.target.value)}>
+          <option value="">Semua</option>
+          {jenjangList.map((j) => <option key={j} value={j}>{j}</option>)}
+        </select>
+      </Field>
+      <Field label="Cari Nama / NSM">
+        <input className={inputCls + " w-48"} placeholder="mis. MIN 8 atau 1111117" value={fQ} onChange={(e) => setFQ(e.target.value)} />
+      </Field>
+      <Field label={`Pilih Madrasah (${filtered.length})`}>
+        {filtered.length === 0 ? (
+          <p className="text-xs text-rose-600 py-2 w-80">Tidak ada madrasah yang cocok — ubah saringan.</p>
+        ) : (
+          <select className={inputCls + " w-80"} value={value} onChange={(e) => onChange(e.target.value)}>
+            {filtered.map((m) => <option key={m.key} value={m.key}>{m.madrasah} ({m.jenjang}){fKab ? "" : ` — ${m.kabkota}`}{m.nsm ? ` · NSM ${m.nsm}` : ""}</option>)}
+          </select>
+        )}
+      </Field>
+    </div>
+  );
+}
+
 function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanList) {
   // Kebijakan Bidang: Kepala Madrasah TIDAK dihitung sebagai guru tersedia di kebutuhan per mapel,
   // walaupun kolom Mapel-nya masih terisi (tugas pokoknya manajerial, bukan mengajar penuh).
@@ -6200,11 +6245,7 @@ function IsianKebutuhanTab({ mapelAnalysis, rombelData, guruData, isianList, set
   return (
     <div className="space-y-4">
       <Card className="p-4 flex flex-wrap items-center gap-3">
-        <Field label="Pilih Madrasah">
-          <select className={inputCls + " w-96"} value={selected} onChange={(e) => setSelected(e.target.value)}>
-            {madrasahOptions.map((m) => <option key={m.key} value={m.key}>{m.madrasah} ({m.jenjang}) — {m.kabkota}{m.nsm ? ` · NSM ${m.nsm}` : ""}</option>)}
-          </select>
-        </Field>
+        <MadrasahPicker options={madrasahOptions} value={selected} onChange={setSelected} />
         <button onClick={() => downloadIsianKebutuhanTemplate(rows, current.madrasah, current.kabkota, current.jenjang)} className="px-3 py-2 text-sm rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1.5 mt-5"><Icon name="download" size={14} /> Unduh Template Excel</button>
         <label className="px-3 py-2 text-sm rounded-lg border border-stone-300 hover:bg-stone-50 cursor-pointer flex items-center gap-1.5 mt-5">
           <Icon name="upload" size={14} /> Import Excel (bisa banyak file)
@@ -6425,9 +6466,21 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
   useEffect(() => {
     if (!current) return;
     const sp = profilList.find((p) => regKey(p.nsm, p.madrasah, p.kabkota) === current.key && p.jenjang === current.jenjang);
-    setDraftProfil(sp || { ...emptyProfil(current.madrasah, current.kabkota, current.jenjang), nsm: current.nsm || "" });
+    const base = sp || { ...emptyProfil(current.madrasah, current.kabkota, current.jenjang), nsm: current.nsm || "" };
+    // Isi otomatis identitas Kepala Madrasah dari Data Guru (Tugas = Kepala Madrasah) — hanya kolom yang masih kosong,
+    // isian manual di form profil tetap diutamakan. SK, tanggal SK, TMT, dan tempat lahir tidak ada di EMIS → tetap manual.
+    const kepala = guruData.find((g) => regKey(g.nsm, g.madrasah, g.kabkota) === current.key && g.jenjang === current.jenjang && isKepalaMadrasahTugas(g.tugas));
+    const auto = kepala ? {
+      namaKepala: kepala.nama || "",
+      nipKepala: kepala.nip || "",
+      tglLahirKepala: (kepala.tanggalLahir || tglLahirDariNip(kepala.nip)) ? formatTanggalID(kepala.tanggalLahir || tglLahirDariNip(kepala.nip)) : "",
+      pangkatKepala: kepala.pangkat || ""
+    } : {};
+    const merged = { ...base, nsm: base.nsm || current.nsm || "" };
+    Object.entries(auto).forEach(([k, v]) => { if (!merged[k] && v) merged[k] = v; });
+    setDraftProfil(merged);
     setShowProfilForm(false);
-  }, [selected]);
+  }, [selected, guruData.length]);
 
   if (!current) {
     return (
@@ -6486,11 +6539,7 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
         }
       `}</style>
       <Card className="p-4 flex flex-wrap items-center gap-3 no-print">
-        <Field label="Pilih Madrasah">
-          <select className={inputCls + " w-96"} value={selected} onChange={(e) => setSelected(e.target.value)}>
-            {madrasahOptions.map((m) => <option key={m.key} value={m.key}>{m.madrasah} ({m.jenjang}) — {m.kabkota}{m.nsm ? ` · NSM ${m.nsm}` : ""}</option>)}
-          </select>
-        </Field>
+        <MadrasahPicker options={madrasahOptions} value={selected} onChange={setSelected} />
         <button onClick={() => setShowProfilForm((s) => !s)} className="px-3 py-2 text-sm rounded-lg border border-stone-300 hover:bg-stone-50 mt-5">{showProfilForm ? "Tutup Form Profil" : "Lengkapi Profil Madrasah"}</button>
         <button onClick={() => window.print()} className="px-3 py-2 text-sm rounded-lg bg-[#0B4D3E] text-white hover:bg-[#0d5c4a] flex items-center gap-1.5 mt-5"><Icon name="printer" size={14} /> Cetak / Simpan PDF</button>
       </Card>
