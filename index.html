@@ -2486,6 +2486,24 @@ function IdentityPicker({ masterList, onSelect }) {
   );
 }
 
+/* Status Negeri/Swasta: utamakan kolom Jenis Sekolah di Master Madrasah; kalau kosong, kenali dari nama
+   (MIN / MTsN / MAN / MAKN / RAN atau mengandung kata "Negeri"). */
+const POLA_NAMA_NEGERI = /^(MIN|MTSN|MTS N|MAN|MAKN|MAN IC|RAN)\b|\bNEGERI\b/i;
+function buatCekNegeri(masterList) {
+  const idx = {};
+  (masterList || []).forEach((m) => { idx[regKey(m.nsm, m.nama, m.kabkota)] = m; });
+  const cache = {};
+  return (nsm, nama, kabkota) => {
+    const k = regKey(nsm, nama, kabkota);
+    if (k in cache) return cache[k];
+    const m = idx[k];
+    const js = norm(m && m.jenisSekolah);
+    const hasil = js.includes("negeri") ? true : js.includes("swasta") ? false : POLA_NAMA_NEGERI.test((nama || (m && m.nama) || "").trim());
+    cache[k] = hasil;
+    return hasil;
+  };
+}
+
 /* ============================== APLIKASI UTAMA ============================== */
 function App() {
   const [tab, setTab] = useState(() => {
@@ -2577,9 +2595,15 @@ function App() {
   // Hasil AKG berisi nama PTK + nilai — hanya dimuat untuk Admin Kanwil (server juga menolak akses anon lewat RLS).
   const akgList = useSupabaseTable("akg", !!(identity && identity.role === "kanwil" && identity.accessToken));
 
-  const yearGuruActive = useMemo(() => guruList.data.filter((g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear && g.statusAktif !== "Non-Aktif"), [guruList.data, activeYear]);
-  const yearRombel = useMemo(() => rombelList.data.filter((r) => (r.tahunAjaran || defaultTahunAjaran()) === activeYear), [rombelList.data, activeYear]);
-  const yearIsian = useMemo(() => isianList.data.filter((i) => (i.tahunAjaran || defaultTahunAjaran()) === activeYear), [isianList.data, activeYear]);
+  // Cakupan analisis (Admin Kanwil): Semua / Madrasah Negeri / Madrasah Swasta — berlaku untuk semua halaman analisis.
+  const [cakupan, setCakupanState] = useState(() => { try { return localStorage.getItem("peta_cakupan") || "semua"; } catch { return "semua"; } });
+  const setCakupan = (v) => { setCakupanState(v); try { localStorage.setItem("peta_cakupan", v); } catch {} };
+  const cakupanAktif = identity && identity.role === "kanwil" ? cakupan : "semua";
+  const cekNegeri = useMemo(() => buatCekNegeri(masterList.data), [masterList.data]);
+  const dalamCakupan = (r) => cakupanAktif === "semua" || (cekNegeri(r.nsm, r.madrasah, r.kabkota) === (cakupanAktif === "negeri"));
+  const yearGuruActive = useMemo(() => guruList.data.filter((g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear && g.statusAktif !== "Non-Aktif" && dalamCakupan(g)), [guruList.data, activeYear, cakupanAktif, cekNegeri]);
+  const yearRombel = useMemo(() => rombelList.data.filter((r) => (r.tahunAjaran || defaultTahunAjaran()) === activeYear && dalamCakupan(r)), [rombelList.data, activeYear, cakupanAktif, cekNegeri]);
+  const yearIsian = useMemo(() => isianList.data.filter((i) => (i.tahunAjaran || defaultTahunAjaran()) === activeYear && dalamCakupan(i)), [isianList.data, activeYear, cakupanAktif, cekNegeri]);
 
   const analysis = useMemo(() => buildAnalysis(yearGuruActive, yearRombel, settings), [yearGuruActive, yearRombel, settings]);
   const mapelAnalysis = useMemo(() => buildMapelAnalysis(yearGuruActive, yearRombel, settings, yearIsian, pilihanList.data), [yearGuruActive, yearRombel, settings, yearIsian, pilihanList.data]);
@@ -2730,6 +2754,16 @@ function App() {
             <select value={activeYear} onChange={(e) => setViewYear(e.target.value)} className="w-full mt-1 bg-stone-50 border border-stone-200 text-stone-700 text-sm rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-[#0B4D3E]/20">
               {settings.daftarTahunAjaran.map((y) => <option key={y} value={y}>TA {y}</option>)}
             </select>
+            {identity && identity.role === "kanwil" && (
+              <>
+                <label className="text-[10px] font-semibold text-stone-400 uppercase tracking-wider block mt-2.5">Cakupan Analisis</label>
+                <div className="grid grid-cols-3 gap-1 mt-1">
+                  {[["semua", "Semua"], ["negeri", "Negeri"], ["swasta", "Swasta"]].map(([v, l]) => (
+                    <button key={v} onClick={() => setCakupan(v)} className={`text-xs py-1.5 rounded-lg border transition-colors ${cakupan === v ? "bg-[#0B4D3E] text-white border-[#0B4D3E]" : "bg-stone-50 border-stone-200 text-stone-600 hover:bg-stone-100"}`}>{l}</button>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
 
           <nav className="flex-1 overflow-y-auto py-3 px-3">
@@ -2763,6 +2797,12 @@ function App() {
         <div className="flex-1 min-w-0">
           <main className="max-w-6xl mx-auto px-6 py-8">
             {identity.role === "kanwil" && tab !== "pengaturan" && <PengingatCadangan onBuka={() => setTab("pengaturan")} />}
+            {cakupanAktif !== "semua" && (
+              <div className="mb-4 px-3 py-2 rounded-lg border border-sky-200 bg-sky-50 text-xs text-sky-900 flex flex-wrap items-center justify-between gap-2">
+                <span><strong>Cakupan: Madrasah {cakupanAktif === "negeri" ? "Negeri" : "Swasta"}</strong> — {new Set(yearRombel.map((r) => regKey(r.nsm, r.madrasah, r.kabkota))).size.toLocaleString("id-ID")} madrasah, {yearGuruActive.length.toLocaleString("id-ID")} guru. Semua angka analisis, laporan, dan cetak di halaman ini hanya untuk madrasah {cakupanAktif}.</span>
+                <button onClick={() => setCakupan("semua")} className="underline hover:text-sky-700">Tampilkan semua</button>
+              </div>
+            )}
             {tab === "dashboard" && identity.role === "kanwil" && <Dashboard guruData={yearGuruActive} rombelData={yearRombel} analysis={analysis} progresPengisian={progresPengisian} allLists={{ Guru: guruList.data, Tendik: tendikList.data, "Master Madrasah": masterList.data, "Rombel & Siswa": rombelList.data, Pengawas: pengawasList.data }} pensiunTerlewatCount={findSudahLewatUsiaPensiun(yearGuruActive, tendikList.data.filter((r) => (r.tahunAjaran || defaultTahunAjaran()) === activeYear), pengawasList.data.filter((r) => (r.tahunAjaran || defaultTahunAjaran()) === activeYear), settings).length} onGotoPensiun={() => setTab("pensiun")} />}
             {tab === "profil" && <ProfilTab guruList={guruList.data} tendikList={tendikList.data} pengawasList={pengawasList.data} masterList={masterList.data} rombelList={rombelList.data} mapelAnalysis={mapelAnalysis} activeYear={activeYear} identity={identity} settings={settings} />}
             {tab === "guru" && <DataGuruTab list={guruList} settings={settings} lockIdentity={identity.role === "madrasah" ? identity : null} masterList={masterList.data} activeYear={activeYear} />}
