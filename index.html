@@ -1968,7 +1968,44 @@ function GtkSearchPicker({ guruList, tendikList, pengawasList, lockIdentity, act
     </Card>
   );
 }
-function GtkProfileCard({ person, onBack }) {
+// TMT pensiun PNS = tanggal 1 bulan berikutnya setelah mencapai Batas Usia Pensiun (BUP).
+const ymdLokal = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+function tmtPensiun(tanggalLahir, usia) {
+  if (!tanggalLahir) return null;
+  const l = new Date(tanggalLahir);
+  if (isNaN(l.getTime())) return null;
+  return new Date(l.getFullYear() + usia, l.getMonth() + 1, 1);
+}
+function sisaMasaKerja(tmt) {
+  if (!tmt) return null;
+  const now = new Date();
+  let bulan = (tmt.getFullYear() - now.getFullYear()) * 12 + (tmt.getMonth() - now.getMonth());
+  if (bulan <= 0) return { teks: "sudah lewat BUP", bulan };
+  return { teks: `${Math.floor(bulan / 12) ? Math.floor(bulan / 12) + " th " : ""}${bulan % 12 ? (bulan % 12) + " bln" : ""}`.trim(), bulan };
+}
+function infoPensiunGuru(g, settings) {
+  const tgl = g.tanggalLahir || tglLahirDariNip(g.nip);
+  const usia = Number(settings && settings.usiaPensiun) || 60;
+  const tmt = tmtPensiun(tgl, usia);
+  return { tgl, tmt, sisa: sisaMasaKerja(tmt), usiaBup: usia, dariNip: !g.tanggalLahir && !!tgl };
+}
+// Jam mengajar per guru: JJM tercatat (kolom Jam Mengajar) bila ada; kalau kosong, ESTIMASI bagian rata-rata
+// = jam mapel di madrasah ÷ jumlah guru mapel itu (Guru Kelas MI = setara 24 jam per rombel).
+function infoJamGuru(g, mapelAnalysis, settings) {
+  const wajib = (settings && settings.bebanWajib) || 24;
+  if (isKepalaMadrasahTugas(g.tugas)) return { nilai: wajib, teks: `Ekuivalen ${wajib} JTM (Kepala Madrasah)`, sumber: "ekuivalen" };
+  if (Number(g.jamMengajar) > 0) return { nilai: Number(g.jamMengajar), teks: `${g.jamMengajar} jam (tercatat)`, sumber: "tercatat" };
+  const baris = barisMapelUntuk(g.jenjang, g.mapel, g.tugas);
+  const key = regKey(g.nsm, g.madrasah, g.kabkota);
+  const r = baris && (mapelAnalysis || []).find((x) => regKey(x.nsm, x.madrasah, x.kabkota) === key && x.jenjang === g.jenjang && x.mapel === baris);
+  if (!r) return { nilai: null, teks: "-", sumber: "tidak ada" };
+  const n = r.jumlahOrang || Math.round(r.tersediaEmis) || 0;
+  if (!n) return { nilai: null, teks: "-", sumber: "tidak ada" };
+  const est = r.isGuruKelas ? (n <= r.rombel ? wajib : Math.round((r.rombel * wajib / n) * 10) / 10) : Math.round((r.jamMgg / n) * 10) / 10;
+  return { nilai: est, teks: `± ${est} jam (estimasi: ${r.isGuruKelas ? `${r.rombel} rombel ÷ ${n} guru kelas` : `${r.jamMgg} jam ${r.mapel.split(" (")[0]} ÷ ${n} guru`})`, sumber: "estimasi" };
+}
+
+function GtkProfileCard({ person, onBack, mapelAnalysis, settings }) {
   const jenis = person._jenis;
   const usia = hitungUsia(person.tanggalLahir);
   let rows = [
@@ -1989,7 +2026,13 @@ function GtkProfileCard({ person, onBack }) {
     { label: "No. SK Pengawas", value: person.noSK, hide: jenis !== "Pengawas" },
     { label: "Tanggal SK", value: person.tanggalSK ? formatTanggalID(person.tanggalSK) : null, hide: jenis !== "Pengawas" },
     { label: "Status Kepegawaian", value: person.statusKepegawaian },
-    { label: "Jam Mengajar / Minggu", value: person.jamMengajar, hide: jenis !== "Guru" },
+    { label: "Jam Mengajar / Minggu", value: jenis === "Guru" ? infoJamGuru(person, mapelAnalysis, settings).teks : null, hide: jenis !== "Guru" },
+    ...(() => {
+      if (jenis === "Tendik") return [];
+      const ip = infoPensiunGuru(person, { usiaPensiun: (settings && settings.usiaPensiun) || 60 });
+      if (!ip.tmt) return [{ label: "Proyeksi Pensiun", value: "Tanggal lahir belum tercatat" }];
+      return [{ label: `Proyeksi Pensiun (BUP ${ip.usiaBup} th)`, value: `TMT ${formatTanggalID(ymdLokal(ip.tmt))} — sisa ${ip.sisa.teks}${ip.dariNip ? " (tgl lahir dari NIP)" : ""}${/pns|cpns/i.test(person.statusKepegawaian || "") ? "" : " · non-PNS: mengikuti ketentuan yayasan/kontrak"}` }];
+    })(),
     { label: "Pendidikan Terakhir", value: person.pendidikan },
     { label: "Jurusan", value: person.jurusan },
     { label: "Status Sertifikasi", value: person.sertifikasi + (person.tahunSertifikasi ? " (" + person.tahunSertifikasi + ")" : ""), hide: jenis !== "Guru" },
@@ -2075,7 +2118,65 @@ function MadrasahSearchPicker({ masterList, lockIdentity, onSelect }) {
     </Card>
   );
 }
-function MadrasahProfileCard({ master, guruList, tendikList, rombelList, mapelAnalysis, activeYear, onBack, lockIdentity }) {
+function DaftarGuruMadrasah({ yearGuru, mapelAnalysis, settings, activeYear }) {
+  const [urut, setUrut] = useState("nama");
+  const [q, setQ] = useState("");
+  const rows = useMemo(() => yearGuru.map((g) => ({ g, jam: infoJamGuru(g, mapelAnalysis, settings), ip: infoPensiunGuru(g, settings || {}) })), [yearGuru, mapelAnalysis, settings]);
+  const tampil = rows.filter(({ g }) => !q || (g.nama || "").toLowerCase().includes(q.toLowerCase()) || (g.mapel || "").toLowerCase().includes(q.toLowerCase()))
+    .sort((a, b) => urut === "pensiun" ? ((a.ip.tmt ? a.ip.tmt.getTime() : 9e15) - (b.ip.tmt ? b.ip.tmt.getTime() : 9e15))
+      : urut === "jam" ? ((a.jam.nilai ?? 99) - (b.jam.nilai ?? 99))
+      : urut === "mapel" ? (a.g.mapel || "").localeCompare(b.g.mapel || "") || (a.g.nama || "").localeCompare(b.g.nama || "")
+      : (a.g.nama || "").localeCompare(b.g.nama || ""));
+  const pensiun3 = rows.filter((r) => r.ip.sisa && r.ip.sisa.bulan <= 36).length;
+  const ekspor = () => exportData(tampil, `Guru_${(yearGuru[0] && yearGuru[0].madrasah) || "madrasah"}.xlsx`, ({ g, jam, ip }) => ({
+    Nama: g.nama, "NIP/NUPTK": g.nip || "", "L/P": g.jenisKelamin === "P" ? "P" : "L", Mapel: g.mapel || "", Tugas: g.tugas || "", Status: g.statusKepegawaian || "",
+    Sertifikasi: g.sertifikasi || "", "Jam Mengajar": jam.nilai ?? "", "Sumber Jam": jam.sumber, "Tanggal Lahir": ip.tgl || "",
+    "TMT Pensiun": ip.tmt ? ymdLokal(ip.tmt) : "", "Sisa Masa Kerja": ip.sisa ? ip.sisa.teks : ""
+  }));
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h3 className="font-semibold font-display text-sm">Daftar Guru — TA {activeYear} ({yearGuru.length}){pensiun3 > 0 && <span className="ml-2 text-xs font-normal text-amber-700">· {pensiun3} pensiun dalam 3 tahun</span>}</h3>
+        <div className="flex gap-2 no-print">
+          <input className={inputCls + " w-44 text-xs"} placeholder="Cari nama / mapel" value={q} onChange={(e) => setQ(e.target.value)} />
+          <select className={inputCls + " w-40 text-xs"} value={urut} onChange={(e) => setUrut(e.target.value)}>
+            <option value="nama">Urut: Nama</option><option value="mapel">Urut: Mapel</option><option value="pensiun">Urut: Pensiun terdekat</option><option value="jam">Urut: Jam paling sedikit</option>
+          </select>
+          <button onClick={ekspor} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1"><Icon name="download" size={12} /> Excel</button>
+        </div>
+      </div>
+      {yearGuru.length > 0 ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-stone-50 text-stone-500 text-xs uppercase"><tr>
+              <th className="text-left px-3 py-2 font-medium">Nama</th><th className="text-left px-3 py-2 font-medium">Mapel / Tugas</th><th className="text-left px-3 py-2 font-medium">Status</th>
+              <th className="text-right px-3 py-2 font-medium">Jam/Mgg</th><th className="text-left px-3 py-2 font-medium">TMT Pensiun</th><th className="text-left px-3 py-2 font-medium">Sisa</th>
+            </tr></thead>
+            <tbody>{tampil.map(({ g, jam, ip }, i) => {
+              const dekat = ip.sisa && ip.sisa.bulan <= 12, sedang = ip.sisa && ip.sisa.bulan <= 36;
+              return (
+                <tr key={i} className="border-t border-stone-100">
+                  <td className="px-3 py-2 text-stone-700 font-medium">{g.nama}<div className="text-[11px] text-stone-400 font-normal">{g.nip || ""}</div></td>
+                  <td className="px-3 py-2 text-stone-600">{g.mapel || "-"}{g.tugas && !/^guru( mapel| mata pelajaran)?$/i.test(g.tugas.trim()) && <div className="text-[11px] text-stone-400">{g.tugas}</div>}</td>
+                  <td className="px-3 py-2 text-stone-600 text-xs">{g.statusKepegawaian || "-"}<div className="text-[11px] text-stone-400">Sertifikasi: {g.sertifikasi || "-"}</div></td>
+                  <td className="px-3 py-2 text-right whitespace-nowrap" title={jam.teks}>
+                    {jam.nilai == null ? "-" : <span className={jam.sumber === "estimasi" ? "text-stone-500" : "font-semibold"}>{jam.sumber === "estimasi" ? "± " : ""}{jam.nilai}</span>}
+                    <div className="text-[10px] text-stone-400">{jam.sumber === "tercatat" ? "tercatat" : jam.sumber === "estimasi" ? "estimasi" : jam.sumber === "ekuivalen" ? "ekuivalen" : ""}</div>
+                  </td>
+                  <td className="px-3 py-2 text-xs whitespace-nowrap">{ip.tmt ? formatTanggalID(ymdLokal(ip.tmt)) : <span className="text-stone-400">tgl lahir kosong</span>}</td>
+                  <td className={`px-3 py-2 text-xs whitespace-nowrap ${dekat ? "text-rose-700 font-semibold" : sedang ? "text-amber-700" : "text-stone-500"}`}>{ip.sisa ? ip.sisa.teks : "-"}</td>
+                </tr>
+              );
+            })}</tbody>
+          </table>
+          <p className="text-[11px] text-stone-400 mt-2">Jam "tercatat" dari kolom Jam Mengajar Data Guru; "estimasi" = jam mapel di madrasah ÷ jumlah guru mapel itu (belum memuat jam di madrasah lain dan tugas tambahan). TMT pensiun = tanggal 1 bulan berikutnya setelah usia {(settings && settings.usiaPensiun) || 60} tahun; tanggal lahir kosong diambil dari 8 digit awal NIP bila memungkinkan.</p>
+        </div>
+      ) : <p className="text-sm text-stone-400">Belum ada data guru untuk tahun ajaran {activeYear}.</p>}
+    </>
+  );
+}
+
+function MadrasahProfileCard({ master, guruList, tendikList, rombelList, mapelAnalysis, activeYear, onBack, lockIdentity, settings }) {
   const key = regKey(master.nsm, master.nama, master.kabkota);
   const yearGuru = guruList.filter((g) => regKey(g.nsm, g.madrasah, g.kabkota) === key && (g.tahunAjaran || defaultTahunAjaran()) === activeYear && g.statusAktif !== "Non-Aktif");
   const yearTendik = tendikList.filter((t) => regKey(t.nsm, t.madrasah, t.kabkota) === key && (t.tahunAjaran || defaultTahunAjaran()) === activeYear && t.statusAktif !== "Non-Aktif");
@@ -2178,23 +2279,13 @@ function MadrasahProfileCard({ master, guruList, tendikList, rombelList, mapelAn
         )}
 
         <Card className="p-6">
-          <h3 className="font-semibold mb-3 font-display text-sm">Daftar Guru — TA {activeYear} ({yearGuru.length})</h3>
-          {yearGuru.length > 0 ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="bg-stone-50 text-stone-500 text-xs uppercase"><tr><th className="text-left px-3 py-2 font-medium">Nama</th><th className="text-left px-3 py-2 font-medium">Mapel</th><th className="text-left px-3 py-2 font-medium">Status Kepegawaian</th></tr></thead>
-                <tbody>{yearGuru.map((g, i) => (
-                  <tr key={i} className="border-t border-stone-100"><td className="px-3 py-2 text-stone-700 font-medium">{g.nama}</td><td className="px-3 py-2 text-stone-600">{g.mapel}</td><td className="px-3 py-2 text-stone-600">{g.statusKepegawaian}</td></tr>
-                ))}</tbody>
-              </table>
-            </div>
-          ) : <p className="text-sm text-stone-400">Belum ada data guru untuk tahun ajaran {activeYear}.</p>}
+          <DaftarGuruMadrasah yearGuru={yearGuru} mapelAnalysis={mapelAnalysis} settings={settings} activeYear={activeYear} />
         </Card>
       </div>
     </div>
   );
 }
-function ProfilTab({ guruList, tendikList, pengawasList, masterList, rombelList, mapelAnalysis, activeYear, identity }) {
+function ProfilTab({ guruList, tendikList, pengawasList, masterList, rombelList, mapelAnalysis, activeYear, identity, settings }) {
   const lockIdentity = identity && identity.role === "madrasah" ? identity : null;
   const [mode, setMode] = useState("gtk");
   const [selectedGtk, setSelectedGtk] = useState(null);
@@ -2210,12 +2301,12 @@ function ProfilTab({ guruList, tendikList, pengawasList, masterList, rombelList,
       )}
       {mode === "gtk" && !lockIdentity && (
         selectedGtk
-          ? <GtkProfileCard person={selectedGtk} onBack={() => setSelectedGtk(null)} />
+          ? <GtkProfileCard person={selectedGtk} onBack={() => setSelectedGtk(null)} mapelAnalysis={mapelAnalysis} settings={settings} />
           : <GtkSearchPicker guruList={guruList} tendikList={tendikList} pengawasList={pengawasList} lockIdentity={lockIdentity} activeYear={activeYear} onSelect={setSelectedGtk} />
       )}
       {mode === "madrasah" && !lockIdentity && (
         selectedMadrasah
-          ? <MadrasahProfileCard master={selectedMadrasah} guruList={guruList} tendikList={tendikList} rombelList={rombelList} mapelAnalysis={mapelAnalysis} activeYear={activeYear} onBack={() => setSelectedMadrasah(null)} lockIdentity={lockIdentity} />
+          ? <MadrasahProfileCard master={selectedMadrasah} guruList={guruList} tendikList={tendikList} rombelList={rombelList} mapelAnalysis={mapelAnalysis} activeYear={activeYear} onBack={() => setSelectedMadrasah(null)} lockIdentity={lockIdentity} settings={settings} />
           : <MadrasahSearchPicker masterList={masterList} lockIdentity={lockIdentity} onSelect={setSelectedMadrasah} />
       )}
       {lockIdentity && (() => {
@@ -2224,10 +2315,10 @@ function ProfilTab({ guruList, tendikList, pengawasList, masterList, rombelList,
         return (
           <div className="space-y-6">
             {selectedGtk ? (
-              <GtkProfileCard person={selectedGtk} onBack={() => setSelectedGtk(null)} />
+              <GtkProfileCard person={selectedGtk} onBack={() => setSelectedGtk(null)} mapelAnalysis={mapelAnalysis} settings={settings} />
             ) : (
               <>
-                <MadrasahProfileCard master={ownMaster} guruList={guruList} tendikList={tendikList} rombelList={rombelList} mapelAnalysis={mapelAnalysis} activeYear={activeYear} lockIdentity={lockIdentity} />
+                <MadrasahProfileCard master={ownMaster} guruList={guruList} tendikList={tendikList} rombelList={rombelList} mapelAnalysis={mapelAnalysis} activeYear={activeYear} lockIdentity={lockIdentity} settings={settings} />
                 <GtkSearchPicker guruList={guruList} tendikList={tendikList} pengawasList={pengawasList} lockIdentity={lockIdentity} activeYear={activeYear} onSelect={setSelectedGtk} />
               </>
             )}
@@ -2673,7 +2764,7 @@ function App() {
           <main className="max-w-6xl mx-auto px-6 py-8">
             {identity.role === "kanwil" && tab !== "pengaturan" && <PengingatCadangan onBuka={() => setTab("pengaturan")} />}
             {tab === "dashboard" && identity.role === "kanwil" && <Dashboard guruData={yearGuruActive} rombelData={yearRombel} analysis={analysis} progresPengisian={progresPengisian} allLists={{ Guru: guruList.data, Tendik: tendikList.data, "Master Madrasah": masterList.data, "Rombel & Siswa": rombelList.data, Pengawas: pengawasList.data }} pensiunTerlewatCount={findSudahLewatUsiaPensiun(yearGuruActive, tendikList.data.filter((r) => (r.tahunAjaran || defaultTahunAjaran()) === activeYear), pengawasList.data.filter((r) => (r.tahunAjaran || defaultTahunAjaran()) === activeYear), settings).length} onGotoPensiun={() => setTab("pensiun")} />}
-            {tab === "profil" && <ProfilTab guruList={guruList.data} tendikList={tendikList.data} pengawasList={pengawasList.data} masterList={masterList.data} rombelList={rombelList.data} mapelAnalysis={mapelAnalysis} activeYear={activeYear} identity={identity} />}
+            {tab === "profil" && <ProfilTab guruList={guruList.data} tendikList={tendikList.data} pengawasList={pengawasList.data} masterList={masterList.data} rombelList={rombelList.data} mapelAnalysis={mapelAnalysis} activeYear={activeYear} identity={identity} settings={settings} />}
             {tab === "guru" && <DataGuruTab list={guruList} settings={settings} lockIdentity={identity.role === "madrasah" ? identity : null} masterList={masterList.data} activeYear={activeYear} />}
             {tab === "tendik" && <DataTendikTab list={tendikList} lockIdentity={identity.role === "madrasah" ? identity : null} masterList={masterList.data} activeYear={activeYear} />}
             {tab === "pengawas" && identity.role === "kanwil" && <DataPengawasTab list={pengawasList} masterList={masterList.data} activeYear={activeYear} />}
@@ -8786,9 +8877,6 @@ function PengaturanTab({ settings, onSave, guruList, rombelList, isianList, mast
         </Field>
         <Field label="Usia Pensiun Tendik (tahun) — jabatan administrasi">
           <input type="number" className={inputCls + " max-w-[140px]"} value={form.usiaPensiunTendik || 58} onChange={(e) => setForm({ ...form, usiaPensiunTendik: Number(e.target.value) })} />
-        </Field>
-        <Field label="Faktor Pengali Kolom 'Total Jam' pada Dokumen Cetak">
-          <input type="number" className={inputCls + " max-w-[140px]"} value={form.totalJamFactor} onChange={(e) => setForm({ ...form, totalJamFactor: Number(e.target.value) })} />
         </Field>
         <div className="mt-2 pt-3 border-t border-stone-100">
           <div className="flex gap-2 mb-3">
