@@ -2157,6 +2157,11 @@ function ProfilTab({ guruList, tendikList, pengawasList, masterList, rombelList,
     </div>
   );
 }
+// NIP PNS selalu 18 digit; nomor 16 digit di kolom NIP ekspor EMIS untuk non-PNS adalah NUPTK/PegID, bukan NIP.
+function labelNomorPegawai(no) {
+  const d = String(no || "").replace(/\D/g, "");
+  return !d || d.length === 18 ? "NIP" : "NUPTK";
+}
 function listGuruMapel(guruData, nsm, madrasah, kabkota, jenjang, mapel) {
   const target = regKey(nsm, madrasah, kabkota);
   const names = resolveClusterMapelNames(mapel, jenjang).map(norm);
@@ -2585,6 +2590,7 @@ function App() {
 
         <div className="flex-1 min-w-0">
           <main className="max-w-6xl mx-auto px-6 py-8">
+            {identity.role === "kanwil" && tab !== "pengaturan" && <PengingatCadangan onBuka={() => setTab("pengaturan")} />}
             {tab === "dashboard" && identity.role === "kanwil" && <Dashboard guruData={yearGuruActive} rombelData={yearRombel} analysis={analysis} progresPengisian={progresPengisian} allLists={{ Guru: guruList.data, Tendik: tendikList.data, "Master Madrasah": masterList.data, "Rombel & Siswa": rombelList.data, Pengawas: pengawasList.data }} pensiunTerlewatCount={findSudahLewatUsiaPensiun(yearGuruActive, tendikList.data.filter((r) => (r.tahunAjaran || defaultTahunAjaran()) === activeYear), pengawasList.data.filter((r) => (r.tahunAjaran || defaultTahunAjaran()) === activeYear), settings).length} onGotoPensiun={() => setTab("pensiun")} />}
             {tab === "profil" && <ProfilTab guruList={guruList.data} tendikList={tendikList.data} pengawasList={pengawasList.data} masterList={masterList.data} rombelList={rombelList.data} mapelAnalysis={mapelAnalysis} activeYear={activeYear} identity={identity} />}
             {tab === "guru" && <DataGuruTab list={guruList} settings={settings} lockIdentity={identity.role === "madrasah" ? identity : null} masterList={masterList.data} activeYear={activeYear} />}
@@ -5933,6 +5939,146 @@ function UnmatchedMapelPanel({ guruData, setGuruData, settings, onUpdateSettings
     </Card>
   );
 }
+/* ============================== BEBAN MENGAJAR < 24 JAM ==============================
+   Estimasi jam mengajar per guru dari analisis per mapel: jam mapel di madrasah ÷ jumlah guru mapel itu (EMIS).
+   - Guru Kelas MI: 1 rombel = setara 24 jam; hanya kurang bila guru kelas lebih banyak dari rombel.
+   - Linearitas MA: guru donor ikut memikul jam IPA/IPS Kls 10 sesuai jumlah yang dipinjam.
+   - BK dikecualikan (beban dihitung dari rasio siswa asuh, bukan jam tatap muka).
+   - Bila kolom Jam Mengajar di Data Guru terisi, angka itu ditampilkan sebagai pembanding (JJM tercatat). */
+function buildBebanMengajar(mapelAnalysis, guruData, bebanWajib) {
+  const wajib = bebanWajib || 24;
+  const idx = {};
+  (guruData || []).forEach((g) => {
+    if (isKepalaMadrasahTugas(g.tugas) || !g.mapel) return;
+    const k = regKey(g.nsm, g.madrasah, g.kabkota) + "|" + g.jenjang + "|" + norm(g.mapel);
+    (idx[k] = idx[k] || []).push(g);
+  });
+  const rowByKey = {};
+  mapelAnalysis.forEach((r) => { rowByKey[regKey(r.nsm, r.madrasah, r.kabkota) + "|" + r.jenjang + "|" + norm(r.mapel)] = r; });
+  const tambahanJam = {};
+  mapelAnalysis.forEach((t) => {
+    if (!t.pinjamDari || !t.tersedia) return;
+    const jamPerGuru = t.jamMgg / t.tersedia;
+    t.pinjamDari.forEach((p) => {
+      const k = regKey(t.nsm, t.madrasah, t.kabkota) + "|" + t.jenjang + "|" + norm(p.mapel);
+      tambahanJam[k] = (tambahanJam[k] || 0) + p.n * jamPerGuru;
+    });
+  });
+  const out = [];
+  mapelAnalysis.forEach((r) => {
+    if (/bimbingan|konseling|^bk\b/i.test(r.mapel)) return;
+    const base = regKey(r.nsm, r.madrasah, r.kabkota) + "|" + r.jenjang;
+    const gurus = resolveClusterMapelNames(r.mapel, r.jenjang).map(norm).flatMap((nm) => idx[base + "|" + nm] || []);
+    if (!gurus.length) return;
+    let estimasi;
+    if (r.isGuruKelas) estimasi = gurus.length <= r.rombel ? wajib : (r.rombel * wajib) / gurus.length;
+    else estimasi = (r.jamMgg + (tambahanJam[base + "|" + norm(r.mapel)] || 0)) / gurus.length;
+    estimasi = Math.round(estimasi * 10) / 10;
+    if (estimasi >= wajib) return;
+    gurus.forEach((g) => out.push({
+      kabkota: r.kabkota, madrasah: r.madrasah, jenjang: r.jenjang, nsm: r.nsm, mapelBaris: r.mapel,
+      nama: g.nama, nip: g.nip, jenisKelamin: g.jenisKelamin, status: g.statusKepegawaian, mapel: g.mapel,
+      sertifikasi: g.sertifikasi === "Sudah", jjmTercatat: g.jamMengajar ? Number(g.jamMengajar) : null,
+      estimasi, jamMapel: r.jamMgg, jumlahGuruMapel: gurus.length, rombel: r.rombel
+    }));
+  });
+  return out.sort((a, b) => a.kabkota.localeCompare(b.kabkota) || a.madrasah.localeCompare(b.madrasah) || a.estimasi - b.estimasi || (a.nama || "").localeCompare(b.nama || ""));
+}
+function BebanMengajarPanel({ mapelAnalysis, guruData, settings }) {
+  const wajib = settings.bebanWajib || 24;
+  const [buka, setBuka] = useState(false);
+  const [hanyaSertif, setHanyaSertif] = useState(true);
+  const [fKab, setFKab] = useState("");
+  const [q, setQ] = useState("");
+  const [hal, setHal] = useState(0);
+  const semua = useMemo(() => buildBebanMengajar(mapelAnalysis, guruData, wajib), [mapelAnalysis, guruData, wajib]);
+  const dasar = hanyaSertif ? semua.filter((r) => r.sertifikasi) : semua;
+  const perKab = useMemo(() => {
+    const m = {};
+    dasar.forEach((r) => {
+      const x = (m[r.kabkota] = m[r.kabkota] || { kabkota: r.kabkota, guru: 0, sertif: 0, berat: 0, madrasah: new Set() });
+      x.guru += 1; if (r.sertifikasi) x.sertif += 1; if (r.estimasi < 12) x.berat += 1; x.madrasah.add(r.madrasah);
+    });
+    return Object.values(m).sort((a, b) => b.guru - a.guru);
+  }, [dasar]);
+  const tampil = dasar.filter((r) => (!fKab || r.kabkota === fKab) && (!q || (r.nama || "").toLowerCase().includes(q.toLowerCase()) || r.madrasah.toLowerCase().includes(q.toLowerCase()) || (r.mapel || "").toLowerCase().includes(q.toLowerCase())));
+  const PER = 25, maxHal = Math.max(0, Math.ceil(tampil.length / PER) - 1), h = Math.min(hal, maxHal);
+  const ekspor = () => exportData(tampil, `Beban_Mengajar_Kurang_${wajib}_Jam.xlsx`, (r) => ({
+    "Kab/Kota": r.kabkota, Madrasah: r.madrasah, Jenjang: r.jenjang, NSM: r.nsm, Nama: r.nama, "NIP/NUPTK": r.nip || "",
+    "L/P": r.jenisKelamin === "P" ? "P" : "L", Status: r.status || "", "Mapel (Data Guru)": r.mapel, "Baris Analisis": r.mapelBaris,
+    Sertifikasi: r.sertifikasi ? "Sudah" : "Belum", "Rombel": r.rombel, "Jam Mapel di Madrasah": r.jamMapel, "Jumlah Guru Mapel": r.jumlahGuruMapel,
+    "Estimasi Jam/Guru": r.estimasi, "JJM Tercatat (Data Guru)": r.jjmTercatat ?? "", "Kekurangan Jam": Math.max(0, Math.round((wajib - r.estimasi) * 10) / 10)
+  }));
+  return (
+    <Card className="p-4 border-amber-200">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="alert" size={16} /> Beban Mengajar di Bawah {wajib} Jam</h3>
+          <p className="text-xs text-stone-500 mt-0.5 max-w-3xl">
+            Estimasi = jam mapel di madrasah ÷ jumlah guru mapel itu. Guru Kelas MI dihitung setara {wajib} jam per rombel, guru Fisika/Kimia/Biologi dan rumpun IPS ikut memikul jam IPA/IPS Kls 10, BK tidak dihitung.
+            Ini <strong>penyaring awal</strong> untuk verifikasi TPG — guru bisa saja menambah jam di madrasah lain (tugas tambahan/ekuivalensi), jadi cek SKMT sebelum mengambil keputusan.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button onClick={() => setBuka((b) => !b)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">{buka ? "Sembunyikan" : `Tampilkan (${dasar.length} guru)`}</button>
+          <button onClick={ekspor} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1"><Icon name="download" size={12} /> Excel</button>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3">
+        <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5"><p className="text-[10px] uppercase text-amber-700">Guru bersertifikat &lt; {wajib} jam</p><p className="text-lg font-bold text-amber-800">{semua.filter((r) => r.sertifikasi).length}</p></div>
+        <div className="rounded-lg bg-rose-50 border border-rose-200 p-2.5"><p className="text-[10px] uppercase text-rose-700">Di bawah 12 jam (bersertifikat)</p><p className="text-lg font-bold text-rose-800">{semua.filter((r) => r.sertifikasi && r.estimasi < 12).length}</p></div>
+        <div className="rounded-lg bg-stone-50 border border-stone-200 p-2.5"><p className="text-[10px] uppercase text-stone-500">Semua guru &lt; {wajib} jam</p><p className="text-lg font-bold text-stone-700">{semua.length}</p></div>
+        <div className="rounded-lg bg-stone-50 border border-stone-200 p-2.5"><p className="text-[10px] uppercase text-stone-500">Madrasah terdampak</p><p className="text-lg font-bold text-stone-700">{new Set(dasar.map((r) => r.madrasah + r.kabkota)).size}</p></div>
+      </div>
+      {buka && (
+        <div className="mt-4 space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="text-xs flex items-center gap-1.5"><input type="checkbox" checked={hanyaSertif} onChange={(e) => { setHanyaSertif(e.target.checked); setHal(0); }} /> Hanya guru bersertifikat (terkait TPG)</label>
+            <select className={inputCls + " w-48"} value={fKab} onChange={(e) => { setFKab(e.target.value); setHal(0); }}>
+              <option value="">Semua Kab/Kota</option>
+              {perKab.map((k) => <option key={k.kabkota} value={k.kabkota}>{k.kabkota} ({k.guru})</option>)}
+            </select>
+            <input className={inputCls + " w-56"} placeholder="Cari nama / madrasah / mapel" value={q} onChange={(e) => { setQ(e.target.value); setHal(0); }} />
+          </div>
+          {!fKab && !q && (
+            <div className="overflow-x-auto"><table className="w-full text-xs">
+              <thead className="text-stone-500 bg-stone-50"><tr><th className="text-left px-2 py-1.5">Kab/Kota</th><th className="text-right px-2">Guru</th><th className="text-right px-2">Bersertifikat</th><th className="text-right px-2">&lt; 12 jam</th><th className="text-right px-2">Madrasah</th></tr></thead>
+              <tbody>{perKab.map((k) => (
+                <tr key={k.kabkota} className="border-t border-stone-100 hover:bg-stone-50 cursor-pointer" onClick={() => setFKab(k.kabkota)}>
+                  <td className="px-2 py-1 text-[#0B4D3E] underline decoration-dotted">{k.kabkota}</td><td className="text-right px-2">{k.guru}</td><td className="text-right px-2">{k.sertif}</td><td className="text-right px-2 text-rose-700">{k.berat}</td><td className="text-right px-2">{k.madrasah.size}</td>
+                </tr>))}</tbody>
+            </table></div>
+          )}
+          <div className="overflow-x-auto"><table className="w-full text-xs">
+            <thead className="text-stone-500 bg-stone-50"><tr>
+              <th className="text-left px-2 py-1.5">Madrasah</th><th className="text-left px-2">Nama</th><th className="text-left px-2">Mapel</th><th className="text-left px-2">Status</th><th className="text-center px-2">Sertif.</th>
+              <th className="text-right px-2" title="Jam mapel di madrasah / jumlah guru">Jam Mapel / Guru</th><th className="text-right px-2">Estimasi</th><th className="text-right px-2">JJM Tercatat</th>
+            </tr></thead>
+            <tbody>{tampil.slice(h * PER, h * PER + PER).map((r, i) => (
+              <tr key={i} className="border-t border-stone-100">
+                <td className="px-2 py-1">{r.madrasah}<span className="text-stone-400"> · {r.kabkota}</span></td>
+                <td className="px-2 font-medium">{r.nama}</td><td className="px-2">{r.mapel}</td><td className="px-2 text-stone-500">{r.status || "-"}</td>
+                <td className="text-center px-2">{r.sertifikasi ? "✓" : "–"}</td>
+                <td className="text-right px-2 text-stone-500">{r.jamMapel} / {r.jumlahGuruMapel}</td>
+                <td className={`text-right px-2 font-semibold ${r.estimasi < 12 ? "text-rose-700" : "text-amber-700"}`}>{r.estimasi}</td>
+                <td className="text-right px-2 text-stone-500">{r.jjmTercatat ?? "-"}</td>
+              </tr>))}</tbody>
+          </table></div>
+          {tampil.length > PER && (
+            <div className="flex items-center justify-between text-xs text-stone-500">
+              <span>{h * PER + 1}–{Math.min(tampil.length, h * PER + PER)} dari {tampil.length}</span>
+              <div className="flex gap-1">
+                <button disabled={h === 0} onClick={() => setHal(h - 1)} className="px-2 py-1 rounded border border-stone-300 disabled:opacity-40">Sebelumnya</button>
+                <button disabled={h >= maxHal} onClick={() => setHal(h + 1)} className="px-2 py-1 rounded border border-stone-300 disabled:opacity-40">Berikutnya</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function MapelAnalysisTab({ mapelAnalysis, rombelData, guruData, setGuruData, settings, onUpdateSettings }) {
   const [filterKab, setFilterKab] = useState("");
   const [filterJenjang, setFilterJenjang] = useState("");
@@ -5946,6 +6092,7 @@ function MapelAnalysisTab({ mapelAnalysis, rombelData, guruData, setGuruData, se
   return (
     <div className="space-y-4">
       <UnmatchedMapelPanel guruData={guruData} setGuruData={setGuruData} settings={settings} onUpdateSettings={onUpdateSettings} />
+      <BebanMengajarPanel mapelAnalysis={mapelAnalysis} guruData={guruData} settings={settings} />
       <MutasiChecker mapelAnalysis={mapelAnalysis} rombelData={rombelData} settings={settings} />
       <Card className="p-4 flex flex-wrap items-center gap-2">
         <div className="relative">
@@ -6644,7 +6791,7 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
               <tr><td colSpan={3} className="font-bold pb-1 text-[10.5px] uppercase tracking-wide">B. Kepala Madrasah</td></tr>
               {[
                 ["Nama", <span className="font-semibold">{draftProfil.namaKepala || "-"}</span>],
-                ["NIP", draftProfil.nipKepala || "-"],
+                [labelNomorPegawai(draftProfil.nipKepala), draftProfil.nipKepala || "-"],
                 ["Pangkat/Gol. Ruang", draftProfil.pangkatKepala || "-"]
               ].map(([l, v], k) => <tr key={k}><td className="py-[2px] w-[40%] align-top">{l}</td><td className="w-3 align-top">:</td><td className="align-top">{v}</td></tr>)}
             </tbody></table>
@@ -6705,7 +6852,7 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
                       </div>
                       {daftar.length === 0 ? <p className="text-stone-400 italic">Tidak ada.</p> : (
                         <table className="w-full text-[10px]"><thead className="text-stone-500"><tr>
-                          <th className="text-left font-medium py-0.5 w-6">No</th><th className="text-left font-medium">Nama</th><th className="text-left font-medium">NIP</th>
+                          <th className="text-left font-medium py-0.5 w-6">No</th><th className="text-left font-medium">Nama</th><th className="text-left font-medium">NIP / NUPTK</th>
                           <th className="text-left font-medium">L/P</th><th className="text-left font-medium">Status</th><th className="text-left font-medium">Mapel (Data Guru)</th><th className="text-left font-medium">Sertifikasi</th>
                         </tr></thead><tbody>
                           {daftar.map((g, k) => (
@@ -6735,7 +6882,7 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
               <p className="mt-1">Kepala Madrasah</p>
               <div style={{ height: 60 }}></div>
               <p className="font-semibold underline">{draftProfil.namaKepala || "___________________"}</p>
-              <p>NIP. {draftProfil.nipKepala || "___________________"}</p>
+              <p>{labelNomorPegawai(draftProfil.nipKepala)}. {draftProfil.nipKepala || "___________________"}</p>
             </div>
           </div>
         </div>
@@ -7959,8 +8106,28 @@ function JtmJenjangPanel({ jenjang, jenjangTable, onChange }) {
     </div>
   );
 }
+// Tanggal cadangan terakhir disimpan di browser ini — dipakai untuk pengingat cadangan mingguan di semua halaman Admin Kanwil.
+const BACKUP_KEY = "peta_gtk_cadangan_terakhir";
+function PengingatCadangan({ onBuka }) {
+  const [tutup, setTutup] = useState(false);
+  let last = null; try { last = localStorage.getItem(BACKUP_KEY); } catch {}
+  const hari = last ? Math.floor((Date.now() - new Date(last).getTime()) / 86400000) : null;
+  if (tutup || (hari !== null && hari < 7)) return null;
+  return (
+    <div className="mb-4 p-3 rounded-lg border border-amber-300 bg-amber-50 text-sm text-amber-900 flex flex-wrap items-center gap-2 justify-between">
+      <span className="flex items-center gap-2"><Icon name="alert" size={15} />
+        {hari === null ? "Belum ada cadangan data yang diunduh dari browser ini." : `Cadangan terakhir ${hari} hari lalu.`} Supabase gratis tidak punya cadangan otomatis — unduh cadangan minimal seminggu sekali dan simpan di Google Drive.
+      </span>
+      <span className="flex gap-2">
+        <button onClick={onBuka} className="px-3 py-1.5 text-xs rounded-lg bg-[#0B4D3E] text-white hover:bg-[#0d5c4a]">Buka Cadangan Data</button>
+        <button onClick={() => setTutup(true)} className="px-2 py-1.5 text-xs rounded-lg text-amber-800 hover:bg-amber-100">Nanti</button>
+      </span>
+    </div>
+  );
+}
 function BackupRestoreCard({ guruList, rombelList, isianList, masterList, profilList, tendikList, pilihanList, pengawasList, siswaInklusiList, settings }) {
-  const [lastBackup, setLastBackup] = useState(null);
+  const [lastBackup, setLastBackupState] = useState(() => { try { return localStorage.getItem(BACKUP_KEY); } catch { return null; } });
+  const setLastBackup = (v) => { setLastBackupState(v); try { localStorage.setItem(BACKUP_KEY, v); } catch {} };
   const [restoring, setRestoring] = useState(false);
   const [msg, setMsg] = useState("");
   const [confirmFile, setConfirmFile] = useState(null);
