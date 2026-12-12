@@ -2595,7 +2595,7 @@ function App() {
             {tab === "pensiun" && identity.role === "kanwil" && <ProyeksiPensiunTab guruData={yearGuruActive} settings={settings} activeYear={activeYear} guruList={guruList} tendikList={tendikList} pengawasList={pengawasList} />}
             {tab === "akg" && identity.role === "kanwil" && <AkgTab list={akgList} guruList={guruList.data} tendikList={tendikList.data} pengawasList={pengawasList.data} activeYear={activeYear} />}
             {tab === "kebutuhanEmis" && identity.role === "kanwil" && <KebutuhanEmisTab guruData={yearGuruActive} masterList={masterList.data} akgData={akgList.data} pengawasData={pengawasList.data.filter((r) => (r.tahunAjaran || defaultTahunAjaran()) === activeYear)} settings={settings} />}
-            {tab === "cetak" && <CetakTab rombelData={yearRombel} guruData={yearGuruActive} isianList={yearIsian} pilihanList={pilihanList.data} settings={settings} profilList={profilList.data} setProfilList={profilList.setData} lockIdentity={identity.role === "madrasah" ? identity : null} />}
+            {tab === "cetak" && <CetakTab rombelData={yearRombel} guruData={yearGuruActive} isianList={yearIsian} pilihanList={pilihanList.data} settings={settings} profilList={profilList.data} setProfilList={profilList.setData} lockIdentity={identity.role === "madrasah" ? identity : null} masterList={masterList.data} activeYear={activeYear} />}
             {tab === "laporan" && identity.role === "kanwil" && <LaporanTab masterList={masterList.data} guruData={yearGuruActive} tendikList={tendikList.data} pengawasList={pengawasList.data} analysis={analysis} mapelAnalysis={mapelAnalysis} ipg={ipg} kompetensiSummary={kompetensiSummary} rekapPenyebab={rekapPenyebab} kebutuhanPengawas={kebutuhanPengawas} settings={settings} activeYear={activeYear} />}
             {tab === "pengaturan" && identity.role === "kanwil" && <PengaturanTab settings={settings} onSave={saveSettings} guruList={guruList} rombelList={rombelList} isianList={isianList} masterList={masterList} profilList={profilList} tendikList={tendikList} pilihanList={pilihanList} pengawasList={pengawasList} siswaInklusiList={siswaInklusiList} setViewYear={setViewYear} />}
           </main>
@@ -6474,24 +6474,19 @@ function ProfilForm({ profil, onChange }) {
   return (
     <div className="grid grid-cols-2 gap-x-4">
       <Field label="NSM"><input className={inputCls} value={profil.nsm} onChange={set("nsm")} /></Field>
+      <Field label="NPSN (kosongkan bila sudah ada di Master Madrasah)"><input className={inputCls} value={profil.npsn || ""} onChange={set("npsn")} /></Field>
       <Field label="Jumlah Ruang Belajar"><input className={inputCls} value={profil.jlhRuangBelajar} onChange={set("jlhRuangBelajar")} /></Field>
       <Field label="Jumlah Ruang Keterampilan"><input className={inputCls} value={profil.jlhRuangKeterampilan} onChange={set("jlhRuangKeterampilan")} /></Field>
-      <div />
       <Field label="Nama Kepala Madrasah"><input className={inputCls} value={profil.namaKepala} onChange={set("namaKepala")} /></Field>
       <Field label="NIP Kepala Madrasah"><input className={inputCls} value={profil.nipKepala} onChange={set("nipKepala")} /></Field>
-      <Field label="Tempat Lahir"><input className={inputCls} value={profil.tempatLahirKepala} onChange={set("tempatLahirKepala")} /></Field>
-      <Field label="Tanggal Lahir"><input className={inputCls} placeholder="dd-mm-yyyy" value={profil.tglLahirKepala} onChange={set("tglLahirKepala")} /></Field>
-      <Field label="SK Kepala Madrasah"><input className={inputCls} value={profil.skKepala} onChange={set("skKepala")} /></Field>
-      <Field label="Tanggal SK"><input className={inputCls} placeholder="dd-mm-yyyy" value={profil.tglSkKepala} onChange={set("tglSkKepala")} /></Field>
       <Field label="Pangkat/Golongan Ruang"><input className={inputCls} value={profil.pangkatKepala} onChange={set("pangkatKepala")} /></Field>
-      <Field label="TMT"><input className={inputCls} placeholder="dd-mm-yyyy" value={profil.tmtKepala} onChange={set("tmtKepala")} /></Field>
     </div>
   );
 }
 const cellStyle = { border: "1px solid #000", padding: "3px 5px", textAlign: "left", verticalAlign: "middle" };
 const cellStyleCenter = { border: "1px solid #000", padding: "3px 5px", textAlign: "center", verticalAlign: "middle" };
 
-function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, profilList, setProfilList, lockIdentity }) {
+function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, profilList, setProfilList, lockIdentity, masterList, activeYear }) {
   const madrasahOptionsAll = useMemo(() => {
     const map = {};
     rombelData.forEach((r) => {
@@ -6568,6 +6563,15 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
   const siswaPerKelas = rombelData.filter((r) => regKey(r.nsm, r.madrasah, r.kabkota) === current.key && r.jenjang === current.jenjang && r.kelas)
     .slice().sort((a, b) => (parseInt(a.kelas, 10) || 0) - (parseInt(b.kelas, 10) || 0) || String(a.kelas).localeCompare(String(b.kelas)));
   const totalSiswa = rombelData.filter((r) => regKey(r.nsm, r.madrasah, r.kabkota) === current.key && r.jenjang === current.jenjang).reduce((s, r) => s + (Number(r.jumlahSiswa) || 0), 0);
+  const rekapKelas = Object.values(siswaPerKelas.reduce((acc, r) => {
+    const k = String(r.kelas);
+    if (!acc[k]) acc[k] = { kelas: k, rombel: 0, siswa: 0 };
+    acc[k].rombel += Number(r.jumlahRombel) || 0; acc[k].siswa += Number(r.jumlahSiswa) || 0;
+    return acc;
+  }, {}));
+  const totalRombelKelas = rekapKelas.reduce((s, k) => s + k.rombel, 0);
+  const masterRow = (masterList || []).find((m) => (current.nsm && String(m.nsm) === String(current.nsm)) || (norm(m.nama) === norm(current.madrasah) && m.kabkota === current.kabkota));
+  const npsnMadrasah = draftProfil.npsn || (masterRow && masterRow.npsn) || "";
 
   const saveProfil = () => {
     const exists = profilList.some((p) => p.id === draftProfil.id);
@@ -6586,6 +6590,8 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
           body * { visibility: hidden; }
           #print-area, #print-area * { visibility: visible; }
           #print-area { position: absolute; left: 0; top: 0; width: 100%; }
+          #print-area, #print-area * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          @page { size: A4 portrait; margin: 12mm; }
           .no-print { display: none !important; }
         }
       `}</style>
@@ -6607,40 +6613,60 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
       )}
       <Card className="p-0 overflow-hidden">
         <div id="print-area" className="bg-white p-8 text-[11px] leading-snug text-stone-900 mx-auto" style={{ maxWidth: "820px", fontFamily: "Arial, Helvetica, sans-serif" }}>
-          <div className="text-right text-[10px] mb-1">Tipe: 1.4</div>
-          <h2 className="text-center font-bold text-sm mb-4 uppercase tracking-wide">Daftar Kebutuhan Guru</h2>
-          <div className="grid grid-cols-2 gap-x-8 mb-3">
-            <table><tbody>
-              <tr><td className="pr-2 py-0.5 align-top w-36">Nama Madrasah</td><td className="pr-1">:</td><td className="font-medium">{current.madrasah}</td></tr>
-              <tr><td className="pr-2 py-0.5">NSM</td><td className="pr-1">:</td><td>{draftProfil.nsm || "-"}</td></tr>
-              <tr><td className="pr-2 py-0.5">Jlh. Ruang Belajar</td><td className="pr-1">:</td><td>{draftProfil.jlhRuangBelajar || "-"}</td></tr>
-              <tr><td className="pr-2 py-0.5">Jlh. R. Keterampilan</td><td className="pr-1">:</td><td>{draftProfil.jlhRuangKeterampilan || "-"}</td></tr>
+          <div className="text-right text-[9px] text-stone-500 mb-2">Tipe: 1.4</div>
+          <div className="text-center mb-3 pb-2" style={{ borderBottom: "2px solid #000" }}>
+            <h2 className="font-bold text-[14px] uppercase tracking-wider">Daftar Kebutuhan Guru</h2>
+            <p className="text-[11px] mt-0.5">Tahun Pelajaran {(activeYear || "").replace(/^TA\s*/i, "")}</p>
+          </div>
+          <div className="grid grid-cols-2 gap-x-6 mb-4">
+            <table className="w-full" style={{ borderCollapse: "collapse" }}><tbody>
+              <tr><td colSpan={3} className="font-bold pb-1 text-[10.5px] uppercase tracking-wide">A. Identitas Madrasah</td></tr>
+              {[
+                ["Nama Madrasah", <span className="font-semibold">{current.madrasah}</span>],
+                ["Jenjang", current.jenjang],
+                ["NSM", draftProfil.nsm || current.nsm || "-"],
+                ["NPSN", npsnMadrasah || "-"],
+                ["Kabupaten/Kota", current.kabkota],
+                ["Jumlah Ruang Belajar", draftProfil.jlhRuangBelajar || "-"],
+                ["Jumlah R. Keterampilan", draftProfil.jlhRuangKeterampilan || "-"]
+              ].map(([l, v], k) => <tr key={k}><td className="py-[2px] w-[44%] align-top">{l}</td><td className="w-3 align-top">:</td><td className="align-top">{v}</td></tr>)}
             </tbody></table>
-            <table><tbody>
-              <tr><td className="pr-2 py-0.5 align-top w-36">Nama Kep. Madrasah</td><td className="pr-1">:</td><td>{draftProfil.namaKepala || "-"}</td></tr>
-              <tr><td className="pr-2 py-0.5">Tempat/Tgl. Lahir</td><td className="pr-1">:</td><td>{draftProfil.tempatLahirKepala || "-"}{draftProfil.tglLahirKepala ? ", " + draftProfil.tglLahirKepala : ""}</td></tr>
-              <tr><td className="pr-2 py-0.5">NIP</td><td className="pr-1">:</td><td>{draftProfil.nipKepala || "-"}</td></tr>
-              <tr><td className="pr-2 py-0.5">SK. Kep. Madrasah</td><td className="pr-1">:</td><td>{draftProfil.skKepala || "-"}</td></tr>
-              <tr><td className="pr-2 py-0.5">Tanggal</td><td className="pr-1">:</td><td>{draftProfil.tglSkKepala || "-"}</td></tr>
-              <tr><td className="pr-2 py-0.5">Pangk/Gol. Ruang</td><td className="pr-1">:</td><td>{draftProfil.pangkatKepala || "-"}</td></tr>
-              <tr><td className="pr-2 py-0.5">TMT</td><td className="pr-1">:</td><td>{draftProfil.tmtKepala || "-"}</td></tr>
+            <table className="w-full" style={{ borderCollapse: "collapse" }}><tbody>
+              <tr><td colSpan={3} className="font-bold pb-1 text-[10.5px] uppercase tracking-wide">B. Kepala Madrasah</td></tr>
+              {[
+                ["Nama", <span className="font-semibold">{draftProfil.namaKepala || "-"}</span>],
+                ["NIP", draftProfil.nipKepala || "-"],
+                ["Pangkat/Gol. Ruang", draftProfil.pangkatKepala || "-"]
+              ].map(([l, v], k) => <tr key={k}><td className="py-[2px] w-[40%] align-top">{l}</td><td className="w-3 align-top">:</td><td className="align-top">{v}</td></tr>)}
             </tbody></table>
           </div>
-          <div className="mb-3">
-            <p className="font-semibold mb-0.5">Jumlah Siswa Per Kelas:</p>
-            {siswaPerKelas.length > 0 ? siswaPerKelas.map((r, i) => <p key={i}>Kelas {r.kelas} : {r.jumlahSiswa} Orang</p>) : <p className="text-stone-400 italic">(rincian per kelas belum diinput — hanya total)</p>}
-            <p className="font-medium">Jlh : {totalSiswa} Orang</p>
-          </div>
+          <p className="font-bold mb-1 text-[10.5px] uppercase tracking-wide">C. Rombongan Belajar dan Siswa</p>
+          {rekapKelas.length > 0 ? (
+            <table className="border-collapse text-[10px] mb-4" style={{ border: "1px solid #000" }}>
+              <thead>
+                <tr>
+                  <th style={{ ...cellStyle, minWidth: 90, background: "#f2f2f2" }}>Kelas</th>
+                  {rekapKelas.map((k) => <th key={k.kelas} style={{ ...cellStyleCenter, minWidth: 44, background: "#f2f2f2" }}>{k.kelas}</th>)}
+                  <th style={{ ...cellStyleCenter, minWidth: 52, background: "#f2f2f2" }}>Jumlah</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td style={cellStyle}>Rombel</td>{rekapKelas.map((k) => <td key={k.kelas} style={cellStyleCenter}>{k.rombel}</td>)}<td style={{ ...cellStyleCenter, fontWeight: 700 }}>{totalRombelKelas}</td></tr>
+                <tr><td style={cellStyle}>Siswa</td>{rekapKelas.map((k) => <td key={k.kelas} style={cellStyleCenter}>{k.siswa}</td>)}<td style={{ ...cellStyleCenter, fontWeight: 700 }}>{totalSiswa}</td></tr>
+              </tbody>
+            </table>
+          ) : <p className="text-stone-400 italic mb-4">(rincian per kelas belum diinput — jumlah siswa {totalSiswa} orang)</p>}
+          <p className="font-bold mb-1 text-[10.5px] uppercase tracking-wide">D. Kebutuhan Guru per Bidang Studi</p>
           <table className="w-full border-collapse text-[10px]" style={{ border: "1px solid #000" }}>
             <thead>
               <tr>
-                <th rowSpan={2} style={cellStyle}>No</th><th rowSpan={2} style={cellStyle}>Bidang Studi</th>
-                <th colSpan={2} style={cellStyle}>Jumlah</th><th colSpan={3} style={cellStyle}>Guru Yang Ada</th>
-                <th rowSpan={2} style={cellStyle}>Butuh</th><th rowSpan={2} style={cellStyle}>Kurang</th><th rowSpan={2} style={cellStyle}>Lebih</th><th rowSpan={2} style={cellStyle}>Ket</th>
+                <th rowSpan={2} style={{ ...cellStyleCenter, background: "#f2f2f2" }}>No</th><th rowSpan={2} style={{ ...cellStyleCenter, background: "#f2f2f2" }}>Bidang Studi</th>
+                <th colSpan={2} style={{ ...cellStyleCenter, background: "#f2f2f2" }}>Jumlah</th><th colSpan={3} style={{ ...cellStyleCenter, background: "#f2f2f2" }}>Guru Yang Ada</th>
+                <th rowSpan={2} style={{ ...cellStyleCenter, background: "#f2f2f2" }}>Butuh</th><th rowSpan={2} style={{ ...cellStyleCenter, background: "#f2f2f2" }}>Kurang</th><th rowSpan={2} style={{ ...cellStyleCenter, background: "#f2f2f2" }}>Lebih</th><th rowSpan={2} style={{ ...cellStyleCenter, background: "#f2f2f2" }}>Ket</th>
               </tr>
               <tr>
-                <th style={cellStyle}>Rombel</th><th style={cellStyle}>Jam/MGG</th>
-                <th style={cellStyle}>Lk</th><th style={cellStyle}>Pr</th><th style={cellStyle}>Jlh</th>
+                <th style={{ ...cellStyleCenter, background: "#f2f2f2" }}>Rombel</th><th style={{ ...cellStyleCenter, background: "#f2f2f2" }}>Jam/MGG</th>
+                <th style={{ ...cellStyleCenter, background: "#f2f2f2" }}>Lk</th><th style={{ ...cellStyleCenter, background: "#f2f2f2" }}>Pr</th><th style={{ ...cellStyleCenter, background: "#f2f2f2" }}>Jlh</th>
               </tr>
             </thead>
             <tbody>
