@@ -2157,6 +2157,12 @@ function ProfilTab({ guruList, tendikList, pengawasList, masterList, rombelList,
     </div>
   );
 }
+function listGuruMapel(guruData, nsm, madrasah, kabkota, jenjang, mapel) {
+  const target = regKey(nsm, madrasah, kabkota);
+  const names = resolveClusterMapelNames(mapel, jenjang).map(norm);
+  return guruData.filter((g) => !isKepalaMadrasahTugas(g.tugas) && regKey(g.nsm, g.madrasah, g.kabkota) === target && g.jenjang === jenjang && names.includes(norm(g.mapel)))
+    .sort((a, b) => (a.nama || "").localeCompare(b.nama || ""));
+}
 function countGuruGender(guruData, nsm, madrasah, kabkota, jenjang, mapel) {
   let lk = 0, pr = 0;
   const target = regKey(nsm, madrasah, kabkota);
@@ -6504,9 +6510,11 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
   const [draftProfil, setDraftProfil] = useState(current ? emptyProfil(current.madrasah, current.kabkota, current.jenjang) : emptyProfil());
   const [showProfilForm, setShowProfilForm] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [lihatGuru, setLihatGuru] = useState(null); // { mapel, jk: "L" | "P" | "" }
 
   useEffect(() => {
     if (!current) return;
+    setLihatGuru(null);
     const sp = profilList.find((p) => regKey(p.nsm, p.madrasah, p.kabkota) === current.key && p.jenjang === current.jenjang);
     const base = sp || { ...emptyProfil(current.madrasah, current.kabkota, current.jenjang), nsm: current.nsm || "" };
     // Isi otomatis identitas Kepala Madrasah dari Data Guru (Tugas = Kepala Madrasah) — hanya kolom yang masih kosong,
@@ -6592,6 +6600,7 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
           #print-area { position: absolute; left: 0; top: 0; width: 100%; }
           #print-area, #print-area * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
           @page { size: A4 portrait; margin: 12mm; }
+          #print-area button { text-decoration: none !important; color: #000 !important; font-weight: normal !important; }
           .no-print { display: none !important; }
         }
       `}</style>
@@ -6670,15 +6679,49 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
               </tr>
             </thead>
             <tbody>
-              {mapelRows.map((r, i) => (
-                <tr key={i}>
+              {mapelRows.map((r, i) => {
+                const klik = (jk, n) => n ? (
+                  <button type="button" title="Klik untuk melihat nama guru" onClick={() => setLihatGuru(lihatGuru && lihatGuru.mapel === r.mapel && lihatGuru.jk === jk ? null : { mapel: r.mapel, jk })}
+                    className={`underline decoration-dotted underline-offset-2 hover:text-[#0B4D3E] ${lihatGuru && lihatGuru.mapel === r.mapel && lihatGuru.jk === jk ? "font-bold text-[#0B4D3E]" : ""}`}>{n}</button>
+                ) : "-";
+                const daftar = lihatGuru && lihatGuru.mapel === r.mapel
+                  ? listGuruMapel(guruData, current.nsm, current.madrasah, current.kabkota, current.jenjang, r.mapel).filter((g) => !lihatGuru.jk || (lihatGuru.jk === "P" ? g.jenisKelamin === "P" : g.jenisKelamin !== "P"))
+                  : null;
+                return (
+                <React.Fragment key={i}>
+                <tr>
                   <td style={cellStyleCenter}>{i + 1}</td><td style={cellStyle}>{r.mapel}</td>
                   <td style={cellStyleCenter}>{r.rombel}</td><td style={cellStyleCenter}>{r.jamMgg}</td>
-                  <td style={cellStyleCenter}>{r.gender.lk || "-"}</td><td style={cellStyleCenter}>{r.gender.pr || "-"}</td><td style={cellStyleCenter}>{r.jmlFinal || "-"}</td>
+                  <td style={cellStyleCenter}>{klik("L", r.gender.lk)}</td><td style={cellStyleCenter}>{klik("P", r.gender.pr)}</td><td style={cellStyleCenter}>{r.isianHasData ? (r.jmlFinal || "-") : klik("", r.jmlFinal)}</td>
                   <td style={cellStyleCenter}>{r.kebutuhanFinal}</td><td style={cellStyleCenter}>{r.kurang || "-"}</td><td style={cellStyleCenter}>{r.lebih || "-"}</td>
                   <td style={{ ...cellStyle, fontSize: 9 }}>{r.ket}</td>
                 </tr>
-              ))}
+                {daftar && (
+                  <tr className="no-print">
+                    <td colSpan={11} style={{ ...cellStyle, background: "#f7faf8", padding: "6px 10px" }}>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="font-semibold text-[10.5px]">Guru {r.mapel} — {lihatGuru.jk === "L" ? "Laki-laki" : lihatGuru.jk === "P" ? "Perempuan" : "Semua"} ({daftar.length})</span>
+                        <button type="button" onClick={() => setLihatGuru(null)} className="text-stone-400 hover:text-stone-700 text-[10px]">tutup ✕</button>
+                      </div>
+                      {daftar.length === 0 ? <p className="text-stone-400 italic">Tidak ada.</p> : (
+                        <table className="w-full text-[10px]"><thead className="text-stone-500"><tr>
+                          <th className="text-left font-medium py-0.5 w-6">No</th><th className="text-left font-medium">Nama</th><th className="text-left font-medium">NIP</th>
+                          <th className="text-left font-medium">L/P</th><th className="text-left font-medium">Status</th><th className="text-left font-medium">Mapel (Data Guru)</th><th className="text-left font-medium">Sertifikasi</th>
+                        </tr></thead><tbody>
+                          {daftar.map((g, k) => (
+                            <tr key={g.id || k} className="border-t border-stone-200">
+                              <td className="py-0.5">{k + 1}</td><td className="font-medium">{g.nama}</td><td>{g.nip || "-"}</td>
+                              <td>{g.jenisKelamin === "P" ? "P" : "L"}</td><td>{g.statusKepegawaian || "-"}</td><td>{g.mapel}</td><td>{g.sertifikasi || "-"}</td>
+                            </tr>
+                          ))}
+                        </tbody></table>
+                      )}
+                    </td>
+                  </tr>
+                )}
+                </React.Fragment>
+                );
+              })}
               <tr className="font-semibold">
                 <td colSpan={2} style={cellStyleCenter}>Jumlah</td><td style={cellStyleCenter}></td><td style={cellStyleCenter}>{totals.jamMgg}</td>
                 <td style={cellStyleCenter}>{totals.lk}</td><td style={cellStyleCenter}>{totals.pr}</td><td style={cellStyleCenter}>{totals.jlh}</td>
