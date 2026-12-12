@@ -2821,7 +2821,7 @@ function App() {
             {tab === "inklusi" && <DataSiswaInklusiTab list={siswaInklusiList} lockIdentity={identity.role === "madrasah" ? identity : null} masterList={masterList.data} guruData={guruList.data} activeYear={activeYear} />}
             {tab === "master" && identity.role === "kanwil" && <MasterMadrasahTab masterList={masterList.data} setMasterList={masterList.setData} />}
             {tab === "analisis" && identity.role === "kanwil" && <AnalisisTab analysis={analysis} settings={settings} ipg={ipg} rekapPenyebab={rekapPenyebab} kompetensiSummary={kompetensiSummary} />}
-            {tab === "mapel" && identity.role === "kanwil" && <MapelAnalysisTab mapelAnalysis={mapelAnalysis} rombelData={rombelList.data} guruData={guruList.data} setGuruData={guruList.setData} settings={settings} onUpdateSettings={saveSettings} />}
+            {tab === "mapel" && identity.role === "kanwil" && <MapelAnalysisTab mapelAnalysis={mapelAnalysis} rombelData={rombelList.data} guruData={guruList.data} setGuruData={guruList.setData} settings={settings} onUpdateSettings={saveSettings} yearGuru={yearGuruActive} yearRombel={yearRombel} activeYear={activeYear} />}
             {tab === "cekformasi" && identity.role === "kanwil" && <CekFormasiTab mapelAnalysis={mapelAnalysis} guruData={yearGuruActive} rombelData={yearRombel} settings={settings} activeYear={activeYear} isianList={yearIsian} pilihanList={pilihanList.data} />}
             {tab === "rekomendasi" && identity.role === "kanwil" && <RekomendasiMutasiTab mapelAnalysis={mapelAnalysis} />}
             {tab === "isian" && <IsianKebutuhanTab mapelAnalysis={mapelAnalysis} rombelData={yearRombel} guruData={yearGuruActive} isianList={isianList.data} setIsianList={isianList.setData} pilihanList={pilihanList.data} setPilihanList={pilihanList.setData} settings={settings} lockIdentity={identity.role === "madrasah" ? identity : null} activeYear={activeYear} />}
@@ -6305,7 +6305,123 @@ function BebanMengajarPanel({ mapelAnalysis, guruData, settings }) {
   );
 }
 
-function MapelAnalysisTab({ mapelAnalysis, rombelData, guruData, setGuruData, settings, onUpdateSettings }) {
+/* ============================== JABATAN MELEBIHI BATAS (KMA 736/2026) ==============================
+   Wakamad (MTs/MA) dan Koordinator Bidang Pendidikan (MI) dibatasi menurut jumlah rombel. Kelebihan jabatan
+   tidak sah diekuivalenkan untuk pemenuhan 24 JTM — bahan verifikasi SKMT/TPG dan pembinaan madrasah. */
+function buildJabatanBerlebih(yearGuru, yearRombel, settings) {
+  const sOn = { ...settings, pakaiEkuivalensi: true };
+  const rombelMap = {};
+  yearRombel.forEach((r) => {
+    const k = regKey(r.nsm, r.madrasah, r.kabkota) + "|" + r.jenjang;
+    const x = (rombelMap[k] = rombelMap[k] || { nsm: r.nsm, madrasah: r.madrasah, kabkota: r.kabkota, jenjang: r.jenjang, rombel: 0 });
+    x.rombel += Number(r.jumlahRombel) || 0;
+  });
+  const pejabatMap = {};
+  yearGuru.forEach((g) => {
+    if (!["MI", "MTs", "MA"].includes(g.jenjang)) return;
+    const label = g.jenjang === "MI" ? "Koordinator Pendidikan MI" : "Wakil Kepala Madrasah";
+    if (!ekuivalensiGuru(g, sOn).tugas.includes(label)) return;
+    const k = regKey(g.nsm, g.madrasah, g.kabkota) + "|" + g.jenjang;
+    (pejabatMap[k] = pejabatMap[k] || []).push(g);
+  });
+  const out = [];
+  Object.entries(pejabatMap).forEach(([k, list]) => {
+    const m = rombelMap[k];
+    if (!m || !m.rombel) return;
+    const bj = batasJabatan(m.jenjang, m.rombel);
+    if (!bj || list.length <= bj.maks) return;
+    out.push({ ...m, jabatan: bj.label, maks: bj.maks, tercatat: list.length, kelebihan: list.length - bj.maks, pejabat: list.sort((a, b) => (a.nama || "").localeCompare(b.nama || "")) });
+  });
+  const tanpaRombel = Object.keys(pejabatMap).filter((k) => !rombelMap[k] || !rombelMap[k].rombel).length;
+  return { rows: out.sort((a, b) => b.kelebihan - a.kelebihan || a.kabkota.localeCompare(b.kabkota) || a.madrasah.localeCompare(b.madrasah)), tanpaRombel };
+}
+function JabatanBerlebihPanel({ yearGuru, yearRombel, settings, activeYear }) {
+  const [buka, setBuka] = useState(false);
+  const [fKab, setFKab] = useState("");
+  const [detail, setDetail] = useState(null);
+  const { rows, tanpaRombel } = useMemo(() => buildJabatanBerlebih(yearGuru, yearRombel, settings), [yearGuru, yearRombel, settings]);
+  const perKab = useMemo(() => {
+    const m = {};
+    rows.forEach((r) => { const x = (m[r.kabkota] = m[r.kabkota] || { kabkota: r.kabkota, madrasah: 0, kelebihan: 0 }); x.madrasah += 1; x.kelebihan += r.kelebihan; });
+    return Object.values(m).sort((a, b) => b.kelebihan - a.kelebihan);
+  }, [rows]);
+  const tampil = rows.filter((r) => !fKab || r.kabkota === fKab);
+  const totalKelebihan = rows.reduce((s, r) => s + r.kelebihan, 0);
+  const ekspor = () => {
+    const flat = [];
+    tampil.forEach((r) => r.pejabat.forEach((g) => flat.push({ r, g })));
+    exportData(flat, `Jabatan_Melebihi_Batas_KMA736_${(activeYear || "").replace(/\//g, "-")}.xlsx`, ({ r, g }) => ({
+      "Kab/Kota": r.kabkota, Madrasah: r.madrasah, Jenjang: r.jenjang, NSM: r.nsm, Rombel: r.rombel, Jabatan: r.jabatan,
+      "Batas Maksimal": r.maks, "Jumlah Tercatat": r.tercatat, Kelebihan: r.kelebihan,
+      "Nama Pejabat": g.nama, "NIP/NUPTK": g.nip || "", Mapel: g.mapel || "", "Tugas (EMIS)": g.tugas || "", Status: g.statusKepegawaian || "", Sertifikasi: g.sertifikasi || ""
+    }));
+  };
+  return (
+    <Card className="p-4 border-rose-200">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="alert" size={16} /> Wakamad / Koordinator Melebihi Batas (KMA 736/2026)</h3>
+          <p className="text-xs text-stone-500 mt-0.5 max-w-3xl">
+            Batas: Wakamad MTs/MA — 1–3 rombel maks 1, 4–6 maks 2, 7–9 maks 3, ≥10 maks 4; Koordinator Bidang Pendidikan MI — 1–6 rombel maks 1, 7–12 maks 2, 13–18 maks 3, ≥19 maks 4.
+            Dibaca dari kolom TUGAS di Data Guru TA {activeYear}. Kelebihan jabatan tidak sah diekuivalenkan untuk 24 JTM — bahan verifikasi SKMT/TPG.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button onClick={() => setBuka((b) => !b)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">{buka ? "Sembunyikan" : `Tampilkan (${rows.length} madrasah)`}</button>
+          <button onClick={ekspor} disabled={!rows.length} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1 disabled:opacity-40"><Icon name="download" size={12} /> Excel</button>
+        </div>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-3">
+        <div className="rounded-lg bg-rose-50 border border-rose-200 p-2.5"><p className="text-[10px] uppercase text-rose-700">Madrasah melebihi batas</p><p className="text-lg font-bold text-rose-800">{rows.length}</p></div>
+        <div className="rounded-lg bg-rose-50 border border-rose-200 p-2.5"><p className="text-[10px] uppercase text-rose-700">Total kelebihan jabatan</p><p className="text-lg font-bold text-rose-800">{totalKelebihan} orang</p></div>
+        <div className="rounded-lg bg-stone-50 border border-stone-200 p-2.5"><p className="text-[10px] uppercase text-stone-500">Kab/kota terdampak</p><p className="text-lg font-bold text-stone-700">{perKab.length}</p></div>
+      </div>
+      {tanpaRombel > 0 && <p className="text-[11px] text-stone-400 mt-2">{tanpaRombel} madrasah punya pejabat tercatat tapi belum ada data rombel TA ini — tidak dinilai.</p>}
+      {buka && rows.length > 0 && (
+        <div className="mt-4 space-y-3">
+          <div className="flex flex-wrap gap-1.5">
+            <button onClick={() => setFKab("")} className={`px-2.5 py-1 text-xs rounded-full border ${!fKab ? "bg-[#0B4D3E] text-white border-[#0B4D3E]" : "border-stone-300 hover:bg-stone-50"}`}>Semua ({rows.length})</button>
+            {perKab.map((k) => <button key={k.kabkota} onClick={() => setFKab(k.kabkota)} className={`px-2.5 py-1 text-xs rounded-full border ${fKab === k.kabkota ? "bg-[#0B4D3E] text-white border-[#0B4D3E]" : "border-stone-300 hover:bg-stone-50"}`}>{k.kabkota} ({k.madrasah})</button>)}
+          </div>
+          <div className="overflow-x-auto"><table className="w-full text-xs">
+            <thead className="text-stone-500 bg-stone-50"><tr>
+              <th className="text-left px-2 py-1.5">Madrasah</th><th className="text-left px-2">Jabatan</th><th className="text-right px-2">Rombel</th>
+              <th className="text-right px-2">Maks</th><th className="text-right px-2">Tercatat</th><th className="text-right px-2">Kelebihan</th><th></th>
+            </tr></thead>
+            <tbody>{tampil.map((r, i) => {
+              const k = r.madrasah + r.kabkota + r.jenjang;
+              return (
+                <React.Fragment key={i}>
+                  <tr className="border-t border-stone-100">
+                    <td className="px-2 py-1.5 font-medium">{r.madrasah} <span className="text-stone-400 font-normal">({r.jenjang}) · {r.kabkota}</span></td>
+                    <td className="px-2">{r.jabatan}</td><td className="text-right px-2">{r.rombel}</td><td className="text-right px-2">{r.maks}</td>
+                    <td className="text-right px-2">{r.tercatat}</td><td className="text-right px-2 font-semibold text-rose-700">+{r.kelebihan}</td>
+                    <td className="text-right px-2"><button onClick={() => setDetail(detail === k ? null : k)} className="text-[#0B4D3E] underline decoration-dotted">{detail === k ? "tutup" : "lihat nama"}</button></td>
+                  </tr>
+                  {detail === k && (
+                    <tr><td colSpan={7} className="px-3 pb-2 bg-rose-50/50">
+                      <table className="w-full text-[11px] mt-1"><tbody>
+                        {r.pejabat.map((g, j) => (
+                          <tr key={j} className="border-t border-rose-100">
+                            <td className="py-0.5 w-6">{j + 1}</td><td className="font-medium">{g.nama}</td><td className="text-stone-500">{g.nip || "-"}</td>
+                            <td>{g.mapel || "-"}</td><td className="text-stone-500">{g.tugas}</td><td className="text-stone-500">{g.statusKepegawaian || "-"}</td>
+                          </tr>
+                        ))}
+                      </tbody></table>
+                    </td></tr>
+                  )}
+                </React.Fragment>
+              );
+            })}</tbody>
+          </table></div>
+        </div>
+      )}
+      {rows.length === 0 && <p className="text-xs text-emerald-700 mt-3">Tidak ada madrasah yang jumlah Wakamad/Koordinatornya melebihi batas (berdasarkan kolom TUGAS yang tercatat).</p>}
+    </Card>
+  );
+}
+
+function MapelAnalysisTab({ mapelAnalysis, rombelData, guruData, setGuruData, settings, onUpdateSettings, yearGuru, yearRombel, activeYear }) {
   const [filterKab, setFilterKab] = useState("");
   const [filterJenjang, setFilterJenjang] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
@@ -6319,6 +6435,7 @@ function MapelAnalysisTab({ mapelAnalysis, rombelData, guruData, setGuruData, se
     <div className="space-y-4">
       <UnmatchedMapelPanel guruData={guruData} setGuruData={setGuruData} settings={settings} onUpdateSettings={onUpdateSettings} />
       <BebanMengajarPanel mapelAnalysis={mapelAnalysis} guruData={guruData} settings={settings} />
+      <JabatanBerlebihPanel yearGuru={yearGuru || []} yearRombel={yearRombel || []} settings={settings} activeYear={activeYear} />
       <MutasiChecker mapelAnalysis={mapelAnalysis} rombelData={rombelData} settings={settings} />
       <Card className="p-4 flex flex-wrap items-center gap-2">
         <div className="relative">
