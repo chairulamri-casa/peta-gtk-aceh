@@ -380,7 +380,16 @@ function analysisMapelOptions(settings, jenjang) {
   if (jenjang === "MI" && names.some((m) => gkN.includes(norm(m)))) result.push(GURU_KELAS_LABEL);
   return result.sort();
 }
+// MA: Kelas 10 memakai nama "Seni Budaya dan Prakarya", Kelas 11-12 "Seni Budaya" — satu mapel, satu guru.
+// Disatukan jadi satu baris "Seni Budaya" supaya jamnya dijumlah lintas tingkat dan guru tidak dianggap kurang dua kali.
+const SENI_MA_LABEL = "Seni Budaya";
+const SENI_MA_VARIAN = ["Seni Budaya", "Seni Budaya dan Prakarya", "Seni dan Budaya", "SBdP"];
+function kanonMapelJenjang(jenjang, mapel) {
+  if (jenjang === "MA" && SENI_MA_VARIAN.map(norm).includes(norm(mapel))) return SENI_MA_LABEL;
+  return mapel;
+}
 function resolveClusterMapelNames(mapel, jenjang) {
+  if (jenjang === "MA" && mapel === SENI_MA_LABEL) return SENI_MA_VARIAN;
   if (mapel === GURU_PAI_LABEL) return [...PAI_MAPEL_CLUSTER, GURU_PAI_LABEL];
   if (mapel === GURU_KELAS_LABEL) return [...GURU_KELAS_MAPEL_CLUSTER_MI, GURU_KELAS_LABEL];
   return [mapel];
@@ -1604,6 +1613,40 @@ function MadrasahPicker({ options, value, onChange }) {
   );
 }
 
+// LINEARITAS MAPEL (MA): IPA & IPS Kelas 10 adalah mapel terpadu yang diampu guru yang linear dengan rumpunnya —
+// IPA oleh guru Fisika/Kimia/Biologi, IPS oleh guru Sejarah/Geografi/Ekonomi/Sosiologi. Kekurangan guru IPA/IPS
+// ditutup dulu dari KELEBIHAN guru mapel linear di madrasah yang sama (guru yang sudah cukup untuk mapelnya sendiri
+// tidak ditarik). Hasilnya dicatat di pinjamDari/pinjamKe supaya tampil di kolom Ket. Lintas rumpun tidak dihitung.
+const RUMPUN_LINEAR_MA = {
+  "Ilmu Pengetahuan Alam": ["Fisika", "Kimia", "Biologi"],
+  "Ilmu Pengetahuan Sosial": ["Sejarah", "Geografi", "Ekonomi", "Sosiologi"]
+};
+function terapkanLinearitasRumpun(grpRows, jenjang) {
+  if (jenjang !== "MA") return;
+  Object.entries(RUMPUN_LINEAR_MA).forEach(([terpadu, linear]) => {
+    const target = grpRows.find((r) => norm(r.mapel) === norm(terpadu));
+    if (!target || target.selisih >= 0) return;
+    let kurang = -target.selisih;
+    const donors = grpRows.filter((r) => linear.map(norm).includes(norm(r.mapel)) && r.selisih > 0).sort((a, b) => b.selisih - a.selisih);
+    donors.forEach((d) => {
+      if (kurang <= 0) return;
+      const n = Math.min(kurang, d.selisih);
+      kurang -= n;
+      d.tersedia -= n; d.selisih -= n; d.pinjamKeluar = (d.pinjamKeluar || 0) + n;
+      (d.pinjamKe = d.pinjamKe || []).push({ mapel: terpadu, n });
+      target.tersedia += n; target.selisih += n; target.pinjamMasuk = (target.pinjamMasuk || 0) + n;
+      (target.pinjamDari = target.pinjamDari || []).push({ mapel: d.mapel, n });
+    });
+    [target, ...donors].forEach((r) => { r.status = r.selisih < 0 ? "kurang" : r.selisih > 0 ? "lebih" : "ideal"; });
+  });
+}
+function ketLinearitas(r) {
+  const parts = [];
+  if (r.pinjamDari && r.pinjamDari.length) parts.push("Diampu guru " + r.pinjamDari.map((p) => `${p.mapel} (${p.n})`).join(", "));
+  if (r.pinjamKe && r.pinjamKe.length) parts.push(r.pinjamKe.map((p) => `${p.n} guru mengajar ${p.mapel === "Ilmu Pengetahuan Alam" ? "IPA" : p.mapel === "Ilmu Pengetahuan Sosial" ? "IPS" : p.mapel} Kls 10`).join(", "));
+  return parts.join("; ");
+}
+
 function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanList) {
   // Kebijakan Bidang: Kepala Madrasah TIDAK dihitung sebagai guru tersedia di kebutuhan per mapel,
   // walaupun kolom Mapel-nya masih terisi (tugas pokoknya manajerial, bukan mengajar penuh).
@@ -1651,6 +1694,7 @@ function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanLi
       const table = { ...baseTable, ...pilihanForThisKelas };
       let paiJamThisKelas = 0, paiHadirThisKelas = false;
       Object.entries(table).forEach(([mapel, jtm]) => {
+        mapel = kanonMapelJenjang(g.jenjang, mapel);
         const jam = rombelKelas * (Number(jtm) || 0);
         const nMapel = norm(mapel);
         if (paiSet.has(nMapel)) { paiJamThisKelas += jam; paiJamTotal += jam; paiHadirThisKelas = true; return; }
@@ -1679,6 +1723,7 @@ function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanLi
     if (paiJamTotal > 0) perMapel[GURU_PAI_LABEL] = { kebutuhan: paiKebutuhanTotal, jamMgg: paiJamTotal, totalRombel: paiRombelTotal, isCluster: true, breakdown: paiBreakdown };
     if (g.jenjang === "MI" && totalRombelAll > 0 && guruKelasJamTotal > 0) perMapel[GURU_KELAS_LABEL] = { kebutuhan: totalRombelAll, jamMgg: guruKelasJamTotal, totalRombel: totalRombelAll, isCluster: true, isGuruKelas: true, breakdown: guruKelasBreakdown };
 
+    const grpRows = [];
     Object.entries(perMapel).forEach(([mapel, agg]) => {
       const namesToMatch = resolveClusterMapelNames(mapel, g.jenjang).map(norm);
       const tersediaEmis = namesToMatch.reduce((sum, nm) => sum + (guruMap[regKey(g.nsm, g.madrasah, g.kabkota) + "|" + g.jenjang + "|" + nm] || 0), 0);
@@ -1692,13 +1737,15 @@ function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanLi
       let status = "ideal";
       if (selisih < 0) status = "kurang"; else if (selisih > 0) status = "lebih";
       const avgJtm = agg.totalRombel > 0 ? Math.round((agg.jamMgg / agg.totalRombel) * 10) / 10 : 0;
-      rows.push({
+      grpRows.push({
         madrasah: g.madrasah, kabkota: g.kabkota, jenjang: g.jenjang, nsm: g.nsm, mapel,
         rombel: agg.totalRombel, jtm: avgJtm, jamMgg: agg.jamMgg,
         kebutuhan: agg.kebutuhan, kebutuhanEfektif, tersedia, tersediaEmis, tersediaManual, isian,
         selisih, status, isCluster: !!agg.isCluster, isGuruKelas: !!agg.isGuruKelas, breakdown: agg.breakdown || []
       });
     });
+    terapkanLinearitasRumpun(grpRows, g.jenjang);
+    rows.push(...grpRows);
   });
   return rows.sort((a, b) => a.kabkota.localeCompare(b.kabkota) || a.madrasah.localeCompare(b.madrasah) || a.mapel.localeCompare(b.mapel));
 }
@@ -6501,9 +6548,13 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
       const isianHasData = isian && (categoryTotal(isian.pnsKemenag) > 0 || categoryTotal(isian.pnsDinas) > 0 || categoryTotal(isian.pppk) > 0 || categoryTotal(isian.nonAsn) > 0);
       const jmlFinal = isianHasData ? isianJml(isian) : gender.jlh;
       const kebutuhanFinal = isian && isian.kebutuhanManual !== "" && isian.kebutuhanManual !== undefined ? Number(isian.kebutuhanManual) : r.kebutuhan;
-      const selisihFinal = jmlFinal - kebutuhanFinal;
+      // Linearitas (MA): Jlh tetap guru riil per mapel; kurang/lebih memperhitungkan guru Fisika/Kimia/Biologi yang
+      // mengampu IPA Kls 10 (dan rumpun IPS) — dijelaskan di kolom Ket.
+      const geser = isianHasData ? 0 : (r.pinjamMasuk || 0) - (r.pinjamKeluar || 0);
+      const selisihFinal = jmlFinal + geser - kebutuhanFinal;
+      const ket = isianHasData ? "" : ketLinearitas(r);
       return {
-        ...r, gender, jamMgg, totalJam, isian, isianHasData, jmlFinal, kebutuhanFinal,
+        ...r, gender, jamMgg, totalJam, isian, isianHasData, jmlFinal, kebutuhanFinal, ket,
         kurang: selisihFinal < 0 ? Math.abs(selisihFinal) : 0, lebih: selisihFinal > 0 ? selisihFinal : 0
       };
     });
@@ -6599,7 +6650,7 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
                   <td style={cellStyleCenter}>{r.rombel}</td><td style={cellStyleCenter}>{r.jamMgg}</td>
                   <td style={cellStyleCenter}>{r.gender.lk || "-"}</td><td style={cellStyleCenter}>{r.gender.pr || "-"}</td><td style={cellStyleCenter}>{r.jmlFinal || "-"}</td>
                   <td style={cellStyleCenter}>{r.kebutuhanFinal}</td><td style={cellStyleCenter}>{r.kurang || "-"}</td><td style={cellStyleCenter}>{r.lebih || "-"}</td>
-                  <td style={cellStyle}></td>
+                  <td style={{ ...cellStyle, fontSize: 9 }}>{r.ket}</td>
                 </tr>
               ))}
               <tr className="font-semibold">
