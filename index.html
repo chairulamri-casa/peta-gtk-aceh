@@ -1718,6 +1718,9 @@ function kapasitasMengajar(g, settings) {
   const wajib = (settings && settings.bebanWajib) || 24;
   return Math.max(0, wajib - ekuivalensiGuru(g, settings).jtm);
 }
+// Ekuivalensi di tingkat SATU madrasah (Daftar Kebutuhan Guru, Cek Formasi Mutasi) dipakai secara bawaan karena di situlah
+// guru benar-benar mengajar; rekap provinsi/kab-kota tetap rumus resmi kecuali "pakaiEkuivalensi" dinyalakan.
+const settingsMadrasah = (settings) => ({ ...settings, pakaiEkuivalensi: settings.ekuivMadrasah !== false });
 const singkatTugas = (label) => ({ "Wakil Kepala Madrasah": "Wakamad", "Kepala Perpustakaan": "Ka. Perpustakaan", "Kepala Laboratorium": "Ka. Lab" }[label] || label);
 
 function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanList) {
@@ -2813,7 +2816,7 @@ function App() {
             {tab === "master" && identity.role === "kanwil" && <MasterMadrasahTab masterList={masterList.data} setMasterList={masterList.setData} />}
             {tab === "analisis" && identity.role === "kanwil" && <AnalisisTab analysis={analysis} settings={settings} ipg={ipg} rekapPenyebab={rekapPenyebab} kompetensiSummary={kompetensiSummary} />}
             {tab === "mapel" && identity.role === "kanwil" && <MapelAnalysisTab mapelAnalysis={mapelAnalysis} rombelData={rombelList.data} guruData={guruList.data} setGuruData={guruList.setData} settings={settings} onUpdateSettings={saveSettings} />}
-            {tab === "cekformasi" && identity.role === "kanwil" && <CekFormasiTab mapelAnalysis={mapelAnalysis} guruData={yearGuruActive} rombelData={yearRombel} settings={settings} activeYear={activeYear} />}
+            {tab === "cekformasi" && identity.role === "kanwil" && <CekFormasiTab mapelAnalysis={mapelAnalysis} guruData={yearGuruActive} rombelData={yearRombel} settings={settings} activeYear={activeYear} isianList={yearIsian} pilihanList={pilihanList.data} />}
             {tab === "rekomendasi" && identity.role === "kanwil" && <RekomendasiMutasiTab mapelAnalysis={mapelAnalysis} />}
             {tab === "isian" && <IsianKebutuhanTab mapelAnalysis={mapelAnalysis} rombelData={yearRombel} guruData={yearGuruActive} isianList={isianList.data} setIsianList={isianList.setData} pilihanList={pilihanList.data} setPilihanList={pilihanList.setData} settings={settings} lockIdentity={identity.role === "madrasah" ? identity : null} activeYear={activeYear} />}
             {tab === "peta" && identity.role === "kanwil" && <PetaTab analysis={analysis} mapelAnalysis={mapelAnalysis} guruData={guruList.data} rombelData={rombelList.data} isianData={isianList.data} pilihanData={pilihanList.data} settings={settings} />}
@@ -6373,7 +6376,8 @@ function barisMapelUntuk(jenjang, mapel, tugas) {
   if (jenjang === "MI" && (mapel === GURU_KELAS_LABEL || GURU_KELAS_MAPEL_CLUSTER_MI.map(norm).includes(n) || isGuruKelasTugas(tugas) || n === "guru kelas")) return GURU_KELAS_LABEL;
   return kanonMapelJenjang(jenjang, mapel);
 }
-function CekFormasiTab({ mapelAnalysis, guruData, rombelData, settings, activeYear }) {
+function CekFormasiTab({ mapelAnalysis: mapelAnalysisRekap, guruData, rombelData, settings, activeYear, isianList, pilihanList }) {
+  const mapelAnalysis = useMemo(() => (settings.ekuivMadrasah === false ? mapelAnalysisRekap : buildMapelAnalysis(guruData, rombelData, settingsMadrasah(settings), isianList || [], pilihanList || [])), [mapelAnalysisRekap, guruData, rombelData, settings, isianList, pilihanList]);
   const [qGuru, setQGuru] = useState("");
   const [guru, setGuru] = useState(null);
   const [tujuan, setTujuan] = useState("");
@@ -6566,6 +6570,8 @@ function CekFormasiTab({ mapelAnalysis, guruData, rombelData, settings, activeYe
               {tersedia && <li>Formasi tersedia. Proses mutasi tetap mengikuti ketentuan kepegawaian yang berlaku (persetujuan pejabat berwenang, linearitas sertifikat pendidik, dan kelengkapan berkas).</li>}
               {guru && asalJadiKurang && <li>Bila disetujui, madrasah asal <strong>akan kekurangan</strong> guru {rowAsal.mapel}; diperlukan pengganti sebelum mutasi diproses.</li>}
               {guru && asalSudahKurang && !samaMadrasah && <li>Madrasah asal <strong>sudah kekurangan</strong> guru {rowAsal.mapel} ({fmt(rowAsal.selisih)}); kepindahan akan memperbesar kekurangan.</li>}
+              {rowTujuan && rowTujuan.tugasTambahan && rowTujuan.tugasTambahan.length > 0 && <li>Perhitungan madrasah tujuan sudah memperhitungkan tugas tambahan guru {rowTujuan.mapel} sesuai ekuivalensi KMA 736/2026: {rowTujuan.tugasTambahan.map((t) => `${t.nama} (${t.tugas.map(singkatTugas).join(", ")}, mengajar ${(settings.bebanWajib || 24) - t.jtm} jam)`).join("; ")}.</li>}
+              {guru && rowAsal && rowAsal.tugasTambahan && rowAsal.tugasTambahan.length > 0 && !samaMadrasah && <li>Perhitungan madrasah asal memperhitungkan tugas tambahan: {rowAsal.tugasTambahan.map((t) => `${t.nama} (${t.tugas.map(singkatTugas).join(", ")})`).join("; ")}.</li>}
               {guru && lintasMapel && mapelTujuan && <li>Mapel di madrasah tujuan ({mapelTujuan}) berbeda dengan mapel guru ({guru.mapel || "-"}); pastikan linearitas sertifikat pendidik.</li>}
               {!tersedia && mapelKurangDiTujuan.length > 0 && <li>Mapel yang masih kekurangan guru di madrasah tujuan: {mapelKurangDiTujuan.slice(0, 6).map((r) => `${r.mapel} (${Math.ceil(-r.selisih)})`).join(", ")}.</li>}
               {!tersedia && alternatif.length > 0 && <li>Alternatif madrasah {madTujuan.jenjang} yang masih kekurangan guru {mapelTujuan}: {alternatif.slice(0, 5).map((r) => `${r.madrasah} — ${r.kabkota} (kurang ${Math.ceil(-r.selisih)})`).join("; ")}.</li>}
@@ -7135,7 +7141,10 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
     );
   }
 
-  const mapelRows = buildMapelAnalysis(guruData, rombelData, settings, [], pilihanList)
+  const sMad = settingsMadrasah(settings);
+  const guruIni = guruData.filter((g) => regKey(g.nsm, g.madrasah, g.kabkota) === current.key && g.jenjang === current.jenjang);
+  const rombelIni = rombelData.filter((r) => regKey(r.nsm, r.madrasah, r.kabkota) === current.key && r.jenjang === current.jenjang);
+  const mapelRows = buildMapelAnalysis(guruIni, rombelIni, sMad, [], pilihanList)
     .filter((r) => regKey(r.nsm, r.madrasah, r.kabkota) === current.key && r.jenjang === current.jenjang)
     .map((r) => {
       const gender = countGuruGender(guruData, current.nsm, current.madrasah, current.kabkota, current.jenjang, r.mapel);
@@ -7310,7 +7319,7 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
                             <tr key={g.id || k} className="border-t border-stone-200">
                               <td className="py-0.5">{k + 1}</td><td className="font-medium">{g.nama}</td><td>{g.nip || "-"}</td>
                               <td>{g.jenisKelamin === "P" ? "P" : "L"}</td><td>{g.statusKepegawaian || "-"}</td><td>{g.mapel}</td>
-                              {(() => { const ek = ekuivalensiGuru(g, settings); return (<><td className={ek.jtm ? "text-amber-700" : "text-stone-400"}>{ek.tugas.length ? ek.tugas.map(singkatTugas).join(", ") + ` (${ek.jtm} JTM)` : "-"}</td><td className="text-right">{(settings.bebanWajib || 24) - ek.jtm} jam</td></>); })()}
+                              {(() => { const ek = ekuivalensiGuru(g, sMad); const raw = (g.tugas || "").trim(); const biasa = !raw || /^guru( mapel| mata pelajaran| kelas)?$/i.test(raw); return (<><td className={ek.jtm ? "text-amber-700" : "text-stone-400"}>{ek.tugas.length ? ek.tugas.map(singkatTugas).join(", ") + ` (${ek.jtm} JTM)` : biasa ? "-" : <span title="Tugas di EMIS tidak dikenali di tabel ekuivalensi">{raw} (tidak dikenali)</span>}</td><td className="text-right">{(settings.bebanWajib || 24) - ek.jtm} jam</td></>); })()}
                               <td className="pl-2">{g.sertifikasi || "-"}</td>
                             </tr>
                           ))}
@@ -8594,7 +8603,11 @@ function EkuivalensiCard({ form, setForm, onSave }) {
       </p>
       <label className="text-sm flex items-center gap-2 mb-3">
         <input type="checkbox" checked={form.pakaiEkuivalensi !== false} onChange={(e) => setForm({ ...form, pakaiEkuivalensi: e.target.checked })} />
-        Perhitungkan ekuivalensi tugas tambahan dalam kebutuhan guru (skenario — bukan formula resmi formasi)
+        Perhitungkan ekuivalensi pada rekap provinsi &amp; kab/kota (skenario — bukan formula resmi formasi)
+      </label>
+      <label className="text-sm flex items-center gap-2 mb-3 -mt-1">
+        <input type="checkbox" checked={form.ekuivMadrasah !== false} onChange={(e) => setForm({ ...form, ekuivMadrasah: e.target.checked })} />
+        Perhitungkan ekuivalensi di tingkat madrasah: Daftar Kebutuhan Guru &amp; Cek Formasi Mutasi (disarankan)
       </label>
       <div className="flex flex-wrap items-center gap-4 mb-3 text-sm">
         <label className="flex items-center gap-2">Batas jumlah JTM kelompok Lain per guru
