@@ -1672,7 +1672,7 @@ const EKUIVALENSI_DEFAULT = [
   { label: "Ketua/Sekretaris Tim Inti KBC", pola: "(ketua|sekretaris)[^,;]*kbc|(ketua|sekretaris)[^,;]*kurikulum berbasis cinta", jtm: 6, kelompok: "lain" },
   { label: "Anggota Tim Inti KBC", pola: "anggota[^,;]*kbc|anggota[^,;]*kurikulum berbasis cinta", jtm: 4, kelompok: "lain" },
   { label: "Pembina Ekstrakurikuler", pola: "pembina ekstra|pembina ekskul", jtm: 2, kelompok: "lain" },
-  { label: "Koordinator Pengembangan Kompetensi", pola: "koordinator pengembangan kompetensi", jtm: 2, kelompok: "lain" },
+  { label: "Koordinator Pengembangan Kompetensi", pola: "koordinator pengembangan kompetensi|koordinator (pkb|pkg)|pengembangan keprofesian", jtm: 2, kelompok: "lain" },
   { label: "Koordinator Pembelajaran Inklusi", pola: "koordinator (pembelajaran )?(pendidikan )?inklusi", jtm: 2, kelompok: "lain" },
   { label: "Lembaga Sertifikasi Profesi Pihak Pertama", pola: "\\blsp\\b|sertifikasi profesi", jtm: 2, kelompok: "lain" },
   { label: "Guru Wali (MTs/MA/MAK)", pola: "guru wali", jtm: 2, kelompok: "lain" },
@@ -1721,6 +1721,12 @@ function kapasitasMengajar(g, settings) {
 // Ekuivalensi di tingkat SATU madrasah (Daftar Kebutuhan Guru, Cek Formasi Mutasi) dipakai secara bawaan karena di situlah
 // guru benar-benar mengajar; rekap provinsi/kab-kota tetap rumus resmi kecuali "pakaiEkuivalensi" dinyalakan.
 const settingsMadrasah = (settings) => ({ ...settings, pakaiEkuivalensi: settings.ekuivMadrasah !== false });
+// KMA 736/2026 — pengaturan jumlah jabatan: Wakamad (MTs/MA/MAK) dan Koordinator Bidang Pendidikan (MI) dibatasi per rombel.
+function batasJabatan(jenjang, rombel) {
+  if (jenjang === "MI") return { label: "Koordinator Bidang Pendidikan", maks: rombel >= 19 ? 4 : rombel >= 13 ? 3 : rombel >= 7 ? 2 : rombel >= 1 ? 1 : 0 };
+  if (jenjang === "MTs" || jenjang === "MA") return { label: "Wakil Kepala Madrasah", maks: rombel >= 10 ? 4 : rombel >= 7 ? 3 : rombel >= 4 ? 2 : rombel >= 1 ? 1 : 0 };
+  return null;
+}
 const singkatTugas = (label) => ({ "Wakil Kepala Madrasah": "Wakamad", "Kepala Perpustakaan": "Ka. Perpustakaan", "Kepala Laboratorium": "Ka. Lab" }[label] || label);
 
 function buildMapelAnalysis(guruData, rombelData, settings, isianList, pilihanList) {
@@ -7272,6 +7278,19 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
               </tbody>
             </table>
           ) : <p className="text-stone-400 italic mb-4">(rincian per kelas belum diinput — jumlah siswa {totalSiswa} orang)</p>}
+          {(() => {
+            const bj = batasJabatan(current.jenjang, totalRombelKelas);
+            if (!bj) return null;
+            const label = bj.label === "Wakil Kepala Madrasah" ? "Wakil Kepala Madrasah" : "Koordinator Pendidikan MI";
+            const pejabat = guruIni.filter((g) => ekuivalensiGuru(g, { ...sMad, pakaiEkuivalensi: true }).tugas.includes(label));
+            if (pejabat.length <= bj.maks) return null;
+            return (
+              <div className="no-print mb-3 p-2.5 rounded border border-rose-300 bg-rose-50 text-[10.5px] text-rose-800">
+                <strong>Jumlah {bj.label} melebihi batas KMA 736/2026:</strong> tercatat {pejabat.length} orang ({pejabat.map((g) => `${g.nama} — ${g.mapel || "-"}`).join("; ")}), sedangkan untuk {totalRombelKelas} rombel maksimal {bj.maks} orang.
+                Kelebihan jabatan tidak sah diekuivalenkan untuk pemenuhan 24 JTM, dan membuat kapasitas mengajar di atas terhitung terlalu kecil. Periksa SK tugas tambahan madrasah dan perbaiki kolom TUGAS di EMIS.
+              </div>
+            );
+          })()}
           <p className="font-bold mb-1 text-[10.5px] uppercase tracking-wide">D. Kebutuhan Guru per Bidang Studi</p>
           <table className="w-full border-collapse text-[10px]" style={{ border: "1px solid #000" }}>
             <thead>
@@ -7319,7 +7338,7 @@ function CetakTab({ rombelData, guruData, isianList, pilihanList, settings, prof
                             <tr key={g.id || k} className="border-t border-stone-200">
                               <td className="py-0.5">{k + 1}</td><td className="font-medium">{g.nama}</td><td>{g.nip || "-"}</td>
                               <td>{g.jenisKelamin === "P" ? "P" : "L"}</td><td>{g.statusKepegawaian || "-"}</td><td>{g.mapel}</td>
-                              {(() => { const ek = ekuivalensiGuru(g, sMad); const raw = (g.tugas || "").trim(); const biasa = !raw || /^guru( mapel| mata pelajaran| kelas)?$/i.test(raw); return (<><td className={ek.jtm ? "text-amber-700" : "text-stone-400"}>{ek.tugas.length ? ek.tugas.map(singkatTugas).join(", ") + ` (${ek.jtm} JTM)` : biasa ? "-" : <span title="Tugas di EMIS tidak dikenali di tabel ekuivalensi">{raw} (tidak dikenali)</span>}</td><td className="text-right">{(settings.bebanWajib || 24) - ek.jtm} jam</td></>); })()}
+                              {(() => { const ek = ekuivalensiGuru(g, sMad); const raw = (g.tugas || "").trim(); const biasa = !raw || /^guru( mapel| mata pelajaran| kelas)?$/i.test(raw) || /^(tidak menjabat|tidak ada|-|tanpa tugas tambahan)$/i.test(raw); return (<><td className={ek.jtm ? "text-amber-700" : "text-stone-400"}>{ek.tugas.length ? ek.tugas.map(singkatTugas).join(", ") + ` (${ek.jtm} JTM)` : biasa ? "-" : <span title="Tugas di EMIS tidak dikenali di tabel ekuivalensi">{raw} (tidak dikenali)</span>}</td><td className="text-right">{(settings.bebanWajib || 24) - ek.jtm} jam</td></>); })()}
                               <td className="pl-2">{g.sertifikasi || "-"}</td>
                             </tr>
                           ))}
