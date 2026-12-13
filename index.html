@@ -4746,7 +4746,10 @@ function DataGuruTab({ list, settings, lockIdentity, masterList, activeYear }) {
 
   return (
     <div className="space-y-4">
+      {!lockIdentity && <SegarkanGuruEmisCard list={list} activeYear={activeYear} masterList={masterList} />}
+      {!lockIdentity && <MapelJtmEmis4Card list={list} activeYear={activeYear} settings={settings} masterList={masterList} />}
       {!lockIdentity && <SertifikasiEmisImportCard list={list} activeYear={activeYear} />}
+      {!lockIdentity && <StatusNrgPanel guruData={list.data} activeYear={activeYear} />}
       {!lockIdentity && <KepalaMadrasahMapelPanel guruData={list.data} setGuruData={list.setData} settings={settings} />}
       <div className="flex flex-wrap items-center gap-2 justify-between">
         <div className="flex flex-wrap gap-2 items-center flex-1">
@@ -6555,7 +6558,7 @@ function SertifikasiEmisImportCard({ list, activeYear }) {
         const rows = parseCsvTitikKoma(await f.text());
         rows.forEach((r) => {
           const peg = String(r.peg || r["PEG ID"] || "").replace(/\D/g, "");
-          if (!peg) return; total++;
+          if (!peg || !("kode" in r)) return; total++; // hanya file sertifikasi (punya kolom kode)
           const lama = map[peg];
           if (!lama || (Number(r.jmlSert) || 0) + (Number(r.jmlPend) || 0) > (Number(lama.jmlSert) || 0) + (Number(lama.jmlPend) || 0)) map[peg] = r;
         });
@@ -6585,7 +6588,7 @@ function SertifikasiEmisImportCard({ list, activeYear }) {
       const daftarPeta = list.data.filter((g) => { const p = String(g.pegId || "").replace(/\D/g, ""); return p && (g.tahunAjaran || defaultTahunAjaran()) === activeYear && !map[p]; });
       const tanpaPeg = list.data.filter((g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear && !String(g.pegId || "").replace(/\D/g, "")).length;
       setHasil({ total, unik: Object.keys(map).length, cocok, berubah, sertBaru, tanpaDiPeta: daftarEmis.length,
-        tanpaDiEmis: [...pegPeta].filter((p) => !map[p]).length, daftarEmis, daftarPeta, tanpaPeg });
+        tanpaDiEmis: [...pegPeta].filter((p) => !map[p]).length, daftarEmis, daftarPeta, tanpaPeg, sebagian: Object.keys(map).length < pegPeta.size * 0.5 });
     } catch (e) { setHasil({ error: String(e) }); }
     setProses(false);
   };
@@ -6609,7 +6612,8 @@ function SertifikasiEmisImportCard({ list, activeYear }) {
           <div className="rounded-lg bg-amber-50 border border-amber-200 p-2"><p className="text-amber-700">Belum ada pasangannya</p><p className="text-[11px]">{hasil.tanpaDiPeta.toLocaleString("id-ID")} PEG ID EMIS tidak ada di PETA · {hasil.tanpaDiEmis.toLocaleString("id-ID")} guru PETA belum ada di file</p></div>
         </div>
       ))}
-      {hasil && !hasil.error && <BelumBerpasanganCard hasil={hasil} activeYear={activeYear} />}
+      {hasil && !hasil.error && hasil.sebagian && <p className="mt-2 text-xs p-2 rounded-lg bg-sky-50 border border-sky-200 text-sky-800">Pembaruan sebagian ({hasil.unik.toLocaleString("id-ID")} guru) — hanya guru dalam file yang diperbarui; daftar “belum berpasangan” tidak ditampilkan karena file tidak memuat seluruh guru.</p>}
+      {hasil && !hasil.error && !hasil.sebagian && <BelumBerpasanganCard hasil={hasil} activeYear={activeYear} />}
     </Card>
   );
 }
@@ -6689,6 +6693,397 @@ function BelumBerpasanganCard({ hasil, activeYear }) {
       </div>
       <p className="text-[10px] text-stone-500 mt-1">* CSV EMIS hanya berisi PEG ID; kab/kota diambil dari data PETA tahun ajaran lain bila ada, sisanya “(belum diketahui)”. Daftar ini hilang bila halaman dimuat ulang — unduh Excel segera setelah impor. Data by name untuk internal bidang.</p>
     </div>
+  );
+}
+
+/* ============================== SEGARKAN DATA GURU DARI EMIS GTK (periode berjalan) ==============================
+   Sumber: skrip console skrip_data_guru_emis.js → daftar_guru_aktif_*.csv (wajib) + detail_guru_aktif_*.csv (opsional).
+   Kunci: PEG ID. Guru yang ada → diperbarui (madrasah, tugas, status, NIP, NRG, tgl lahir, JK, pangkat); guru baru → ditambah;
+   guru PETA yang tidak ada lagi di daftar aktif EMIS → ditandai Non-Aktif (tidak dihapus). Mapel & data sertifikasi tetap. */
+const ALASAN_NONAKTIF_EMIS = "Tidak tercatat aktif di EMIS GTK";
+function jenjangDariNamaMadrasah(n) {
+  const s = (n || "").toUpperCase().trim();
+  if (/^(RA|RAUDHATUL|RAUDLATUL)\b/.test(s)) return "RA";
+  if (/^(MIN|MIS|MI|MADRASAH IBTIDAIYAH)\b/.test(s)) return "MI";
+  if (/^(MTSN|MTSS|MTS|MADRASAH TSANAWIYAH)\b/.test(s)) return "MTs";
+  if (/^(MAN|MAS|MAK|MA|MADRASAH ALIYAH)\b/.test(s)) return "MA";
+  return "";
+}
+function SegarkanGuruEmisCard({ list, activeYear, masterList }) {
+  const [rencana, setRencana] = useState(null);
+  const [proses, setProses] = useState(false);
+  const [nonaktifkan, setNonaktifkan] = useState(true);
+  const [selesai, setSelesai] = useState("");
+  const digit = (x) => String(x || "").replace(/\D/g, "");
+  const baca = async (files) => {
+    setProses(true); setSelesai("");
+    try {
+      const daftar = {}, detail = {};
+      for (const f of files) {
+        parseCsvTitikKoma(await f.text()).forEach((r) => {
+          const peg = digit(r.peg); if (!peg) return;
+          if ("tab" in r || "lainnya" in r) detail[peg] = r; else if ("madrasah" in r || "nama" in r) daftar[peg] = r;
+        });
+      }
+      const byNsm = {}; (masterList || []).forEach((m) => { const k = digit(m.nsm); if (k) byNsm[k] = m; });
+      const tahunIni = (g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear;
+      const petaByPeg = {}; list.data.forEach((g) => { const p = digit(g.pegId); if (p && tahunIni(g)) petaByPeg[p] = g; });
+      const hariIni = ymdLokal(new Date());
+      const dariEmis = (r, d) => {
+        const m = byNsm[digit(r.nsm)];
+        const nip = digit(r.nip);
+        const tgl = (d && /^\d{4}-\d{2}-\d{2}$/.test(d.tanggalLahir) ? d.tanggalLahir : "") || (nip.length === 18 ? tglLahirDariNip(nip) : "");
+        const jk = (d && d.jenisKelamin) || (nip.length === 18 ? (nip[14] === "2" ? "P" : nip[14] === "1" ? "L" : "") : "");
+        return {
+          nama: r.nama, nip: nip || "", nrg: /^\d{12}$/.test(digit(r.nrg)) ? digit(r.nrg) : "",
+          statusKepegawaian: r.statusKepegawaian || "", tugas: /^tidak menjabat$/i.test(r.tugas || "") ? "" : (r.tugas || ""),
+          madrasah: m ? m.nama : r.madrasah, nsm: r.nsm || (m && m.nsm) || "",
+          kabkota: m ? m.kabkota : normalizeKabKota((r.kabkota || "").replace(/^Kab\.\s*/i, "")),
+          jenjang: m ? m.jenjang : (jenjangDariNamaMadrasah(r.madrasah) || ""),
+          tanggalLahir: tgl, jenisKelamin: jk, pangkat: (d && d.pangkat) || "", sertifikasiEmis: r.sertifikasi || "",
+          tanpaMaster: !m,
+        };
+      };
+      const ubah = [], baru = [], pindah = [], gantiTugas = [], gantiStatus = [];
+      Object.entries(daftar).forEach(([peg, r]) => {
+        const e = dariEmis(r, detail[peg]);
+        const g = petaByPeg[peg];
+        if (!g) { baru.push({ peg, e }); return; }
+        const pindahMad = regKey(e.nsm, e.madrasah, e.kabkota) !== regKey(g.nsm, g.madrasah, g.kabkota);
+        if (pindahMad) pindah.push({ g, e });
+        if (norm(e.tugas) !== norm(/^tidak menjabat$/i.test(g.tugas || "") ? "" : g.tugas)) gantiTugas.push({ g, e });
+        if (e.statusKepegawaian && norm(e.statusKepegawaian) !== norm(g.statusKepegawaian)) gantiStatus.push({ g, e });
+        ubah.push({ g, e, pindahMad });
+      });
+      const hilang = Object.entries(petaByPeg).filter(([p, g]) => !daftar[p] && g.statusAktif !== "Non-Aktif").map(([, g]) => g);
+      const aktifSekarang = list.data.filter((g) => tahunIni(g) && g.statusAktif !== "Non-Aktif").length;
+      const tanpaPeg = list.data.filter((g) => tahunIni(g) && g.statusAktif !== "Non-Aktif" && !digit(g.pegId)).length;
+      const cakupan = Object.keys(daftar).length / Math.max(1, aktifSekarang);
+      setNonaktifkan(cakupan >= 0.9);
+      setRencana({ daftar: Object.keys(daftar).length, detail: Object.keys(detail).length, ubah, baru, pindah, gantiTugas, gantiStatus, hilang, tanpaPeg, cakupan, hariIni,
+        tanpaMaster: [...ubah.map((x) => x.e), ...baru.map((x) => x.e)].filter((e) => e.tanpaMaster).length });
+    } catch (err) { setRencana({ error: String(err) }); }
+    setProses(false);
+  };
+  const unduhPerubahan = () => {
+    const R = rencana, wb = XLSX.utils.book_new();
+    const tambah = (nama, rows) => { const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Keterangan: "Tidak ada" }]); XLSX.utils.book_append_sheet(wb, ws, nama); };
+    tambah("Ringkasan", [
+      { Uraian: "Guru aktif di file EMIS", Jumlah: R.daftar }, { Uraian: "Diperbarui (sudah ada di PETA)", Jumlah: R.ubah.length },
+      { Uraian: "Pindah madrasah (mutasi)", Jumlah: R.pindah.length }, { Uraian: "Tugas tambahan berubah", Jumlah: R.gantiTugas.length },
+      { Uraian: "Status kepegawaian berubah", Jumlah: R.gantiStatus.length }, { Uraian: "Guru baru (ditambahkan)", Jumlah: R.baru.length },
+      { Uraian: "Tidak aktif lagi di EMIS (dinonaktifkan)", Jumlah: nonaktifkan ? R.hilang.length : 0 }, { Uraian: "Tanggal data EMIS", Jumlah: R.hariIni },
+    ]);
+    tambah("Pindah Madrasah", R.pindah.map(({ g, e }, i) => ({ No: i + 1, Nama: e.nama, "PEG ID": g.pegId, "NIP/NUPTK": e.nip || g.nip || "", "Madrasah Lama": g.madrasah, "Kab/Kota Lama": g.kabkota, "Jenjang Lama": g.jenjang,
+      "Madrasah Baru (EMIS)": e.madrasah, "Kab/Kota Baru": e.kabkota, "Jenjang Baru": e.jenjang, "Mapel di PETA": g.mapel || "", "Perlu cek mapel": g.jenjang !== e.jenjang ? "Ya — jenjang berubah" : "" })));
+    tambah("Guru Baru", R.baru.map(({ peg, e }, i) => ({ No: i + 1, Nama: e.nama, "PEG ID": peg, "NIP/NUPTK": e.nip, Status: e.statusKepegawaian, Madrasah: e.madrasah, NSM: e.nsm, "Kab/Kota": e.kabkota, Jenjang: e.jenjang, Tugas: e.tugas, "Mapel": "(belum ada — lengkapi)" })));
+    tambah("Dinonaktifkan", (nonaktifkan ? R.hilang : []).map((g, i) => { const ip = infoPensiunGuru(g); return { No: i + 1, Nama: g.nama, "PEG ID": g.pegId, "NIP/NUPTK": g.nip || "", Madrasah: g.madrasah, "Kab/Kota": g.kabkota, Mapel: g.mapel || "", Status: g.statusKepegawaian || "", "TMT Pensiun (proyeksi)": ip.tmt ? ymdLokal(ip.tmt) : "", Dugaan: ip.sisa && ip.sisa.bulan <= 0 ? "Kemungkinan sudah pensiun" : "" }; }));
+    tambah("Tugas Berubah", R.gantiTugas.map(({ g, e }, i) => ({ No: i + 1, Nama: e.nama, "PEG ID": g.pegId, Madrasah: e.madrasah, "Tugas Lama": g.tugas || "-", "Tugas Baru (EMIS)": e.tugas || "-" })));
+    tambah("Status Berubah", R.gantiStatus.map(({ g, e }, i) => ({ No: i + 1, Nama: e.nama, "PEG ID": g.pegId, Madrasah: e.madrasah, "Status Lama": g.statusKepegawaian || "-", "Status Baru (EMIS)": e.statusKepegawaian })));
+    XLSX.writeFile(wb, `Perubahan_Data_Guru_EMIS_${R.hariIni}.xlsx`);
+  };
+  const terapkan = () => {
+    const R = rencana;
+    if (!window.confirm(`Terapkan ke Data Guru TA ${activeYear}?\n• ${R.ubah.length.toLocaleString("id-ID")} diperbarui\n• ${R.baru.length.toLocaleString("id-ID")} guru baru\n• ${(nonaktifkan ? R.hilang.length : 0).toLocaleString("id-ID")} dinonaktifkan\n\nSaran: unduh Cadangan (Pengaturan) dan Excel perubahan dulu.`)) return;
+    const mapUbah = new Map(R.ubah.map((x) => [x.g.id, x.e]));
+    const setHilang = new Set(nonaktifkan ? R.hilang.map((g) => g.id) : []);
+    const isi = (g, e) => {
+      const n = { ...g, nama: e.nama || g.nama, statusKepegawaian: e.statusKepegawaian || g.statusKepegawaian, tugas: e.tugas,
+        madrasah: e.madrasah || g.madrasah, nsm: e.nsm || g.nsm, kabkota: e.kabkota || g.kabkota, jenjang: e.jenjang || g.jenjang, emisGuruPada: R.hariIni };
+      if (e.nip) n.nip = e.nip;
+      if (e.nrg) n.nrg = e.nrg;
+      if (e.tanggalLahir) n.tanggalLahir = e.tanggalLahir;
+      if (e.jenisKelamin) n.jenisKelamin = e.jenisKelamin;
+      if (e.pangkat) n.pangkat = e.pangkat;
+      if (!g.kodeSertifikasi && /^sudah/i.test(e.sertifikasiEmis)) n.sertifikasi = "Sudah";
+      if (g.statusAktif === "Non-Aktif" && String(g.alasanNonAktif || "").startsWith(ALASAN_NONAKTIF_EMIS)) { n.statusAktif = "Aktif"; n.alasanNonAktif = ""; n.tanggalNonAktif = ""; }
+      return n;
+    };
+    const next = list.data.map((g) => {
+      if (mapUbah.has(g.id)) return isi(g, mapUbah.get(g.id));
+      if (setHilang.has(g.id)) return { ...g, statusAktif: "Non-Aktif", alasanNonAktif: `${ALASAN_NONAKTIF_EMIS} per ${R.hariIni}`, tanggalNonAktif: R.hariIni };
+      return g;
+    });
+    R.baru.forEach(({ peg, e }) => {
+      next.push({ ...emptyGuru(activeYear), pegId: peg, nama: e.nama, nip: e.nip, nrg: e.nrg, statusKepegawaian: e.statusKepegawaian, tugas: e.tugas,
+        madrasah: e.madrasah, nsm: e.nsm, kabkota: e.kabkota, jenjang: e.jenjang || "MI", mapel: "", tanggalLahir: e.tanggalLahir, jenisKelamin: e.jenisKelamin || "L",
+        pangkat: e.pangkat, sertifikasi: /^sudah/i.test(e.sertifikasiEmis) ? "Sudah" : "Belum", emisGuruPada: R.hariIni });
+    });
+    list.setData(next);
+    setSelesai(`Data Guru TA ${activeYear} sudah disegarkan dari EMIS GTK per ${R.hariIni}. Langkah berikut: unggah ulang file sertifikasi (guru_aktif_sertif_pend_*.csv) supaya ${R.baru.length.toLocaleString("id-ID")} guru baru ikut terisi sertifikasinya, lalu lengkapi mapel guru baru.`);
+    setRencana(null);
+  };
+  const R = rencana;
+  const Kotak = ({ l, n, c, s }) => <div className={`rounded-lg p-2.5 border bg-${c}-50 border-${c}-200`}><p className={`text-[10px] uppercase text-${c}-700`}>{l}</p><p className={`text-lg font-bold text-${c}-800`}>{Number(n).toLocaleString("id-ID")}</p>{s && <p className="text-[10px] text-stone-500">{s}</p>}</div>;
+  return (
+    <Card className="p-4 border-emerald-300">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="upload" size={16} /> Segarkan Data Guru dari EMIS GTK (periode berjalan)</h3>
+          <p className="text-xs text-stone-500 mt-0.5 max-w-3xl">Pilih semua file <code>daftar_guru_aktif_*.csv</code> (dan bila ada <code>detail_guru_aktif_*.csv</code>) hasil skrip console sekaligus. PETA menampilkan <strong>pratinjau perubahan</strong> dulu — madrasah, tugas tambahan, status kepegawaian, guru baru, dan guru yang tidak aktif lagi. Mapel diampu dan data sertifikasi tidak diubah. Guru yang dinonaktifkan tidak dihapus dan otomatis aktif kembali bila muncul lagi di EMIS.</p>
+        </div>
+        <label className={`px-3 py-1.5 text-xs rounded-lg ${proses ? "bg-stone-300" : "bg-[#0B4D3E] hover:bg-[#0d5c4a]"} text-white cursor-pointer`}>
+          {proses ? "Membaca…" : "Pilih file CSV"}
+          <input type="file" accept=".csv" multiple className="hidden" disabled={proses} onChange={(e) => { const f = [...e.target.files]; e.target.value = ""; if (f.length) baca(f); }} />
+        </label>
+      </div>
+      {selesai && <p className="mt-3 text-xs p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">{selesai}</p>}
+      {R && (R.error ? <p className="text-xs text-rose-700 mt-2">Gagal membaca: {R.error}</p> : (
+        <div className="mt-3 space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+            <Kotak l="Guru aktif di file" n={R.daftar} c="stone" s={R.detail ? `${R.detail.toLocaleString("id-ID")} dengan detail` : "tanpa file detail"} />
+            <Kotak l="Diperbarui" n={R.ubah.length} c="emerald" />
+            <Kotak l="Pindah madrasah" n={R.pindah.length} c="sky" />
+            <Kotak l="Tugas berubah" n={R.gantiTugas.length} c="indigo" />
+            <Kotak l="Status berubah" n={R.gantiStatus.length} c="violet" />
+            <Kotak l="Guru baru" n={R.baru.length} c="teal" />
+            <Kotak l="Dinonaktifkan" n={nonaktifkan ? R.hilang.length : 0} c="rose" s="tidak ada di EMIS" />
+          </div>
+          {R.cakupan < 0.9 && <p className="text-xs p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800">File hanya memuat {Math.round(R.cakupan * 100)}% dari jumlah guru aktif di PETA — kemungkinan tarikan belum lengkap. Penonaktifan dimatikan otomatis; aktifkan hanya bila Bapak yakin file sudah lengkap.</p>}
+          {R.tanpaMaster > 0 && <p className="text-xs text-stone-500">{R.tanpaMaster.toLocaleString("id-ID")} guru bertugas di madrasah yang NSM-nya belum ada di Master Madrasah — nama, kab/kota, dan jenjang diambil dari EMIS. Sebaiknya Master Madrasah dilengkapi.</p>}
+          {R.tanpaPeg > 0 && <p className="text-xs text-stone-500">{R.tanpaPeg.toLocaleString("id-ID")} guru PETA belum punya PEG ID — tidak disentuh.</p>}
+          <label className="text-xs flex items-center gap-1.5"><input type="checkbox" checked={nonaktifkan} onChange={(e) => setNonaktifkan(e.target.checked)} /> Nonaktifkan {R.hilang.length.toLocaleString("id-ID")} guru PETA yang tidak ada di daftar guru aktif EMIS</label>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={unduhPerubahan} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1"><Icon name="download" size={12} /> Excel perubahan</button>
+            <button onClick={terapkan} className="px-3 py-1.5 text-xs rounded-lg bg-[#0B4D3E] hover:bg-[#0d5c4a] text-white">Terapkan ke Data Guru</button>
+            <button onClick={() => setRencana(null)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">Batal</button>
+          </div>
+          <p className="text-[10px] text-stone-400">Guru baru belum punya mapel (EMIS GTK tidak memuat mapel/JJM) — mereka belum dihitung di Kebutuhan per Mapel sampai mapelnya dilengkapi.</p>
+        </div>
+      ))}
+    </Card>
+  );
+}
+
+/* ============================== MAPEL & JTM DARI EMIS 4.0 (Tugas Pembelajaran 2026/2027) ==============================
+   Sumber: skrip_mapel_jtm_emis4.js → mapel_jtm_emis4_*.csv (daftar guru satminkal per madrasah: subject_name, total_jtm).
+   Pencocokan ke Data Guru: NIP (ASN) → NIK yang tersimpan di kolom NIP PETA (non-ASN lama) → nama + NSM → nama + tanggal lahir.
+   NIK hanya dipakai saat mencocokkan di browser — TIDAK disimpan ke database PETA. */
+const _gelarL = /^(drs?|dra|dr|hj?|ir|prof|ust|ustadz|ustazah|tgk|teungku)\.?\s+/i;
+function kunciNamaGuru(n) {
+  let s = String(n || "").split(",")[0].trim();
+  for (let i = 0; i < 4; i++) s = s.replace(_gelarL, "");
+  return s.toUpperCase().replace(/[^A-Z ]/g, " ").replace(/\s+/g, " ").trim();
+}
+function MapelJtmEmis4Card({ list, activeYear, settings, masterList }) {
+  const [rencana, setRencana] = useState(null);
+  const [proses, setProses] = useState(false);
+  const [selesai, setSelesai] = useState("");
+  const digit = (x) => String(x || "").replace(/\D/g, "");
+  const baca = async (files) => {
+    setProses(true); setSelesai("");
+    try {
+      const rows = [];
+      for (const f of files) parseCsvTitikKoma(await f.text()).forEach((r) => { if ("total_jtm" in r && (r.full_name || r.nip)) rows.push(r); });
+      const nsmDariNpsn = {}; (masterList || []).forEach((m) => { if (m.npsn && m.nsm) nsmDariNpsn[digit(m.npsn)] = digit(m.nsm); });
+      const guru = list.data.filter((g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear);
+      const byNip = {}, byNamaNsm = {}, byNamaTgl = {}, ganda = new Set();
+      const taruh = (obj, k, g) => { if (!k) return; if (obj[k] && obj[k].id !== g.id) ganda.add(k); else obj[k] = g; };
+      guru.forEach((g) => {
+        const n = digit(g.nip); if (n.length >= 16) taruh(byNip, n, g);
+        const kn = kunciNamaGuru(g.nama); if (!kn) return;
+        if (digit(g.nsm)) taruh(byNamaNsm, kn + "|" + digit(g.nsm), g);
+        if (g.tanggalLahir) taruh(byNamaTgl, kn + "|" + String(g.tanggalLahir).slice(0, 10), g);
+      });
+      const dipakai = new Set(), cocok = [], tidak = [], jalur = { NIP: 0, NIK: 0, "Nama+madrasah": 0, "Nama+tgl lahir": 0 };
+      rows.forEach((r) => {
+        const nip = digit(r.nip), nik = digit(r.nik), kn = kunciNamaGuru(r.full_name);
+        const nsm = digit(r.nsm) || nsmDariNpsn[digit(r.npsn)] || "";
+        const tgl = String(r.birth_date || "").slice(0, 10);
+        let g = null, j = "";
+        if (nip.length === 18 && byNip[nip]) { g = byNip[nip]; j = "NIP"; }
+        else if (nik.length === 16 && byNip[nik]) { g = byNip[nik]; j = "NIK"; }
+        else if (kn && nsm && byNamaNsm[kn + "|" + nsm] && !ganda.has(kn + "|" + nsm)) { g = byNamaNsm[kn + "|" + nsm]; j = "Nama+madrasah"; }
+        else if (kn && tgl && byNamaTgl[kn + "|" + tgl] && !ganda.has(kn + "|" + tgl)) { g = byNamaTgl[kn + "|" + tgl]; j = "Nama+tgl lahir"; }
+        if (!g || dipakai.has(g.id)) { tidak.push(r); return; }
+        dipakai.add(g.id); jalur[j]++;
+        const subj = String(r.subject_name || "").trim();
+        const gk = g.jenjang === "MI" && (/guru kelas/i.test(subj) || /guru kelas/i.test(r.task_name || ""));
+        const mapelBaru = gk ? GURU_KELAS_LABEL : (subj ? normalizeMapel(subj, validGuruMapelNames(settings, g.jenjang)) : "");
+        cocok.push({ g, r, j, mapelBaru, jtm: Number(String(r.total_jtm).replace(",", ".")) || 0, tgl, jk: /^p/i.test(r.gender_name || "") ? "P" : /^l/i.test(r.gender_name || "") ? "L" : "" });
+      });
+      const aktifTakCocok = guru.filter((g) => g.statusAktif !== "Non-Aktif" && !dipakai.has(g.id));
+      setRencana({ total: rows.length, cocok, tidak, jalur, aktifTakCocok, hariIni: ymdLokal(new Date()),
+        gantiMapel: cocok.filter((x) => x.mapelBaru && norm(x.mapelBaru) !== norm(x.g.mapel)).length,
+        mapelBaruIsi: cocok.filter((x) => x.mapelBaru && !x.g.mapel).length, adaJtm: cocok.filter((x) => x.jtm > 0).length });
+    } catch (err) { setRencana({ error: String(err) }); }
+    setProses(false);
+  };
+  const unduh = () => {
+    const R = rencana, wb = XLSX.utils.book_new();
+    const tambah = (nama, rows) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length ? rows : [{ Keterangan: "Tidak ada" }]), nama);
+    tambah("Ringkasan", [{ Uraian: "Baris guru dari EMIS 4.0", Jumlah: R.total }, { Uraian: "Cocok ke Data Guru", Jumlah: R.cocok.length },
+      ...Object.entries(R.jalur).map(([k, v]) => ({ Uraian: `  — lewat ${k}`, Jumlah: v })), { Uraian: "Mapel berubah", Jumlah: R.gantiMapel }, { Uraian: "Mapel terisi (sebelumnya kosong)", Jumlah: R.mapelBaruIsi },
+      { Uraian: "Ada JTM", Jumlah: R.adaJtm }, { Uraian: "EMIS 4.0 tidak cocok", Jumlah: R.tidak.length }, { Uraian: "Guru aktif PETA tanpa pasangan", Jumlah: R.aktifTakCocok.length }, { Uraian: "Tanggal", Jumlah: R.hariIni }]);
+    tambah("Mapel Berubah", R.cocok.filter((x) => x.mapelBaru && norm(x.mapelBaru) !== norm(x.g.mapel)).map((x, i) => ({ No: i + 1, "Kab/Kota": x.g.kabkota, Madrasah: x.g.madrasah, Nama: x.g.nama, "PEG ID": x.g.pegId || "", "Mapel Lama (PETA)": x.g.mapel || "-", "Mapel EMIS 4.0": x.r.subject_name, "Mapel Baru (PETA)": x.mapelBaru, JTM: x.jtm, "Dicocokkan lewat": x.j })));
+    tambah("EMIS4 Tidak Cocok", R.tidak.map((r, i) => ({ No: i + 1, Madrasah: r.madrasah || r.institution_base_name, NSM: r.nsm, Nama: [r.front_title, r.full_name, r.back_title].filter(Boolean).join(" "), NIP: digit(r.nip).length === 18 ? digit(r.nip) : "", Status: r.status_name, Mapel: r.subject_name, JTM: r.total_jtm })));
+    tambah("PETA Tanpa Pasangan", R.aktifTakCocok.map((g, i) => ({ No: i + 1, "Kab/Kota": g.kabkota, Madrasah: g.madrasah, Nama: g.nama, "PEG ID": g.pegId || "", "NIP/NUPTK": g.nip || "", Mapel: g.mapel || "" })));
+    XLSX.writeFile(wb, `Mapel_JTM_EMIS4_${R.hariIni}.xlsx`);
+  };
+  const terapkan = () => {
+    const R = rencana;
+    if (!window.confirm(`Terapkan mapel & JTM EMIS 4.0 ke ${R.cocok.length.toLocaleString("id-ID")} guru TA ${activeYear}?\nSaran: unduh Cadangan dulu.`)) return;
+    const m = new Map(R.cocok.map((x) => [x.g.id, x]));
+    list.setData(list.data.map((g) => {
+      const x = m.get(g.id); if (!x) return g;
+      const n = { ...g, mapelEmis4: x.r.subject_name || "", jtmEmis4: x.jtm, emis4Pada: R.hariIni };
+      if (x.mapelBaru) { if (g.mapel && norm(g.mapel) !== norm(x.mapelBaru) && !g.mapelSebelumEmis4) n.mapelSebelumEmis4 = g.mapel; n.mapel = x.mapelBaru; }
+      if (x.jtm > 0) n.jamMengajar = String(x.jtm);
+      if (!g.tanggalLahir && /^\d{4}-\d{2}-\d{2}$/.test(x.tgl)) n.tanggalLahir = x.tgl;
+      if (x.jk && !g.emisGuruPada) n.jenisKelamin = x.jk;
+      return n;
+    }));
+    setSelesai(`Mapel & JTM EMIS 4.0 diterapkan ke ${R.cocok.length.toLocaleString("id-ID")} guru (data per ${R.hariIni}). Analisis kebutuhan, beban mengajar, dan linearitas kini memakai mapel & JTM riil 2026/2027. NIK tidak disimpan.`);
+    setRencana(null);
+  };
+  const R = rencana;
+  const Kotak = ({ l, n, c, s }) => <div className={`rounded-lg p-2.5 border bg-${c}-50 border-${c}-200`}><p className={`text-[10px] uppercase text-${c}-700`}>{l}</p><p className={`text-lg font-bold text-${c}-800`}>{Number(n).toLocaleString("id-ID")}</p>{s && <p className="text-[10px] text-stone-500">{s}</p>}</div>;
+  return (
+    <Card className="p-4 border-indigo-200">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="upload" size={16} /> Mapel &amp; JTM dari EMIS 4.0 (Tugas Pembelajaran)</h3>
+          <p className="text-xs text-stone-500 mt-0.5 max-w-3xl">Pilih semua file <code>mapel_jtm_emis4_*.csv</code> sekaligus. Mapel diampu dan total JTM 2026/2027 Ganjil dicocokkan ke Data Guru lewat NIP, NIK, atau nama + madrasah. <strong>NIK hanya dipakai untuk mencocokkan dan tidak disimpan.</strong> Jalankan setelah “Segarkan Data Guru dari EMIS GTK”.</p>
+        </div>
+        <label className={`px-3 py-1.5 text-xs rounded-lg ${proses ? "bg-stone-300" : "bg-[#0B4D3E] hover:bg-[#0d5c4a]"} text-white cursor-pointer`}>
+          {proses ? "Membaca…" : "Pilih file CSV"}
+          <input type="file" accept=".csv" multiple className="hidden" disabled={proses} onChange={(e) => { const f = [...e.target.files]; e.target.value = ""; if (f.length) baca(f); }} />
+        </label>
+      </div>
+      {selesai && <p className="mt-3 text-xs p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">{selesai}</p>}
+      {R && (R.error ? <p className="text-xs text-rose-700 mt-2">Gagal membaca: {R.error}</p> : (
+        <div className="mt-3 space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            <Kotak l="Guru dari EMIS 4.0" n={R.total} c="stone" />
+            <Kotak l="Cocok ke PETA" n={R.cocok.length} c="emerald" s={Object.entries(R.jalur).filter(([, v]) => v).map(([k, v]) => `${k} ${v.toLocaleString("id-ID")}`).join(" · ")} />
+            <Kotak l="Mapel berubah" n={R.gantiMapel} c="sky" s={`${R.mapelBaruIsi.toLocaleString("id-ID")} sebelumnya kosong`} />
+            <Kotak l="Ada JTM" n={R.adaJtm} c="indigo" />
+            <Kotak l="EMIS 4.0 tak cocok" n={R.tidak.length} c="amber" />
+            <Kotak l="Guru PETA tanpa pasangan" n={R.aktifTakCocok.length} c="rose" />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={unduh} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1"><Icon name="download" size={12} /> Excel pratinjau</button>
+            <button onClick={terapkan} className="px-3 py-1.5 text-xs rounded-lg bg-[#0B4D3E] hover:bg-[#0d5c4a] text-white">Terapkan ke Data Guru</button>
+            <button onClick={() => setRencana(null)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">Batal</button>
+          </div>
+          <p className="text-[10px] text-stone-400">Mapel lama disimpan di kolom cadangan (mapelSebelumEmis4) bila berubah. Excel pratinjau tidak memuat NIK.</p>
+        </div>
+      ))}
+    </Card>
+  );
+}
+
+/* ============================== STATUS NRG GURU BERSERTIFIKAT ==============================
+   NRG 12 digit: 2 digit pertama = tahun terbit, digit 3–5 = kode bidang studi sertifikasi.
+   PPG lulus 2025 mulai terbit NRG berawalan 26. Guru "Belum ada NRG" bisa diperbarui sebagian lewat skrip
+   console (PEG_MANUAL) tanpa menarik ulang semua guru. */
+const SKRIP_SERTIF_EMIS = "// ===== PETA-GTK: perbarui Sertifikasi, NRG & Riwayat Pendidikan dari EMIS GTK (hanya MEMBACA) =====\n// Dibuat otomatis oleh PETA-GTK untuk daftar guru tertentu (PEG_MANUAL). Tempel di Console EMIS GTK, tekan Enter.\nconst MODE = \"JALAN\";\nconst PEG_UJI = \"\";\nconst MULAI = 0;             // lanjut dari nomor urut ini kalau terputus (lihat pesan terakhir)\nconst SIMPAN_SETIAP = 300;   // unduh CSV tiap 300 guru\nconst PARALEL = 4;           // jangan dinaikkan\nconst PEG_MANUAL = [];       // diisi otomatis oleh PETA\n\n(async () => {\n  const O = location.origin;\n  const parse = (h) => new DOMParser().parseFromString(h, \"text/html\");\n  const ambil = async (url, hx) => (await fetch(url, { credentials: \"include\", headers: hx ? { \"HX-Request\": \"true\" } : {} })).text();\n  const tabelDengan = (doc, kunci) => {\n    for (const t of doc.querySelectorAll(\"table\")) {\n      const head = [...t.querySelectorAll(\"th\")].map((x) => x.innerText.trim().toUpperCase());\n      if (head.some((h) => h.includes(kunci))) return { head, rows: [...t.querySelectorAll(\"tbody tr\")].map((tr) => [...tr.querySelectorAll(\"td\")].map((td) => td.innerText.trim())).filter((r) => r.length > 1) };\n    }\n    return null;\n  };\n  async function bacaTab(peg, tab, kunci) {\n    const doc = parse(await ambil(`${O}/ptk/daftar-ptk/${peg}/?tab=${tab}`));\n    let t = tabelDengan(doc, kunci);\n    if (!t) for (const u of [...doc.querySelectorAll(\"[hx-get]\")].map((e) => e.getAttribute(\"hx-get\")).filter((u) => u && u.includes(tab.slice(0, 6)))) {\n      t = tabelDengan(parse(await ambil(new URL(u, O).href, true)), kunci); if (t) break;\n    }\n    return t || { head: [], rows: [] };\n  }\n  const kol = (t, r, k) => { const i = t.head.findIndex((h) => h.includes(k)); return i >= 0 ? (r[i] || \"\").replace(/^-$/, \"\") : \"\"; };\n  async function satuGuru(peg) {\n    const s = await bacaTab(peg, \"sertifikasi\", \"MAPEL SERTIFIKASI\");\n    const p = await bacaTab(peg, \"pendidikan\", \"JENJANG\");\n    const sert = s.rows.map((r) => { const m = kol(s, r, \"MAPEL SERTIFIKASI\"); const x = m.match(/\\[(\\d{4})-(\\d+)\\]\\s*(.*)/); return { tahun: x ? x[1] : \"\", kode: x ? x[2] : \"\", mapel: x ? x[3] : m, nrg: kol(s, r, \"NRG\") }; });\n    const urut = { S3: 9, S2: 8, S1: 7, D4: 7, \"D-IV\": 7, D3: 5, D2: 4, D1: 3, SMA: 2, MA: 2, SMK: 2 };\n    const pend = p.rows.map((r) => ({ jenjang: kol(p, r, \"JENJANG\"), pt: kol(p, r, \"PERGURUAN\"), fak: kol(p, r, \"FAKULTAS\"), jur: kol(p, r, \"JURUSAN\"), lulus: kol(p, r, \"TAHUN LULUS\"), lptk: kol(p, r, \"LPTK\") }));\n    const s1 = pend.filter((x) => /S1|D4|D-IV/i.test(x.jenjang)).sort((a, b) => (b.lulus || 0) - (a.lulus || 0))[0] || {};\n    const tinggi = pend.sort((a, b) => (urut[b.jenjang.toUpperCase()] || 0) - (urut[a.jenjang.toUpperCase()] || 0))[0] || {};\n    return { peg, kode: sert.map((x) => x.kode).join(\"/\"), mapelSert: sert.map((x) => x.mapel).join(\" / \"), tahunSert: sert.map((x) => x.tahun).join(\"/\"), nrg: sert.map((x) => x.nrg).filter(Boolean)[0] || \"\",\n      jenjangTertinggi: tinggi.jenjang || \"\", jenjangS1: s1.jenjang || \"\", ptS1: s1.pt || \"\", fakultasS1: s1.fak || \"\", jurusanS1: s1.jur || \"\", lulusS1: s1.lulus || \"\", lptkS1: s1.lptk || \"\", jmlSert: sert.length, jmlPend: pend.length };\n  }\n  const keCSV = (rows) => { const k = Object.keys(rows[0]); return \"﻿\" + [k.join(\";\"), ...rows.map((r) => k.map((x) => `\"${String(r[x] ?? \"\").replace(/\"/g, '\"\"')}\"`).join(\";\"))].join(\"\\n\"); };\n  const unduh = (rows, nama) => { const a = document.createElement(\"a\"); a.href = URL.createObjectURL(new Blob([keCSV(rows)], { type: \"text/csv\" })); a.download = nama; a.click(); };\n\n  const ids = PEG_MANUAL.map(String);\n  if (!ids.length) { console.log(\"Daftar PEG ID kosong.\"); return; }\n  console.log(\"Jumlah guru yang diperbarui:\", ids.length);\n  let buf = [], i = MULAI;\n  while (i < ids.length) {\n    const batch = ids.slice(i, i + PARALEL);\n    const hasil = await Promise.all(batch.map((p) => satuGuru(p).catch((e) => ({ peg: p, error: String(e) }))));\n    buf.push(...hasil); i += batch.length;\n    if (buf.length >= SIMPAN_SETIAP || i >= ids.length) {\n      unduh(buf, `pembaruan_sertif_nrg_${String(i - buf.length + 1).padStart(5, \"0\")}-${i}.csv`);\n      console.log(`✔ tersimpan s.d. nomor ${i} dari ${ids.length}. Kalau terputus, set MULAI = ${i}`);\n      buf = [];\n    }\n  }\n  console.log(\"SELESAI ✔ — unggah file pembaruan_sertif_nrg_*.csv di PETA: Data Guru → Lengkapi Sertifikasi & Ijazah dari EMIS GTK\");\n})();\n";
+function statusNrgGuru(g) {
+  const nrg = String(g.nrg || "").replace(/\s/g, "");
+  const kode = String(g.kodeSertifikasi || "").split(/[\/,;\s]+/).filter(Boolean).map((k) => k.padStart(3, "0"));
+  if (/^\d{12}$/.test(nrg)) {
+    const yy = nrg.slice(0, 2), kn = nrg.slice(2, 5);
+    const tahun = (Number(yy) > 50 ? "19" : "20") + yy;
+    return { status: "ada", nrg, tahunTerbit: tahun, baru: yy === "26", kodeNrg: kn, kodeCocok: !kode.length || kode.includes(kn) };
+  }
+  return { status: "belum", nrg, tahunTerbit: "", baru: false, kodeNrg: "", kodeCocok: true };
+}
+function StatusNrgPanel({ guruData, activeYear }) {
+  const [buka, setBuka] = useState(false);
+  const [fKab, setFKab] = useState("");
+  const [fSt, setFSt] = useState("belum");
+  const [q, setQ] = useState("");
+  const [hal, setHal] = useState(0);
+  const [pesan, setPesan] = useState("");
+  const rows = useMemo(() => guruData
+    .filter((g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear && g.statusAktif !== "Non-Aktif" && g.emisSertifPada && (g.kodeSertifikasi || g.bidangSertifikasi))
+    .map((g) => ({ g, ...statusNrgGuru(g) })), [guruData, activeYear]);
+  if (!rows.length) return null;
+  const kat = (r) => (r.status === "belum" ? "belum" : !r.kodeCocok ? "tidakcocok" : r.baru ? "baru" : "ada");
+  const LBL = { ada: "Punya NRG", baru: "NRG baru 2026", belum: "Belum ada NRG", tidakcocok: "Kode NRG ≠ kode sertifikasi" };
+  const hitung = (k) => rows.filter((r) => (k === "ada" ? r.status === "ada" : kat(r) === k)).length;
+  const kabList = [...new Set(rows.map((r) => r.g.kabkota))].sort();
+  const rekap = kabList.map((k) => { const x = rows.filter((r) => r.g.kabkota === k); return { k, n: x.length, belum: x.filter((r) => r.status === "belum").length, baru: x.filter((r) => r.baru).length, tc: x.filter((r) => r.status === "ada" && !r.kodeCocok).length }; });
+  const tampil = rows.filter((r) => (!fKab || r.g.kabkota === fKab) && (!fSt || (fSt === "ada" ? r.status === "ada" : kat(r) === fSt)) &&
+    (!q || [r.g.nama, r.g.madrasah, r.g.pegId, r.nrg].some((x) => String(x || "").toLowerCase().includes(q.toLowerCase()))));
+  const PER = 25, maxHal = Math.max(0, Math.ceil(tampil.length / PER) - 1), h = Math.min(hal, maxHal);
+  const ekspor = () => exportData(tampil, `Status_NRG_${(fKab || "Aceh").replace(/\s+/g, "_")}_${ymdLokal(new Date())}.xlsx`, (r) => ({
+    "Kab/Kota": r.g.kabkota, Madrasah: r.g.madrasah, Jenjang: r.g.jenjang, Nama: r.g.nama, "NIP/NUPTK": r.g.nip || "", "PEG ID": r.g.pegId || "", Status: r.g.statusKepegawaian || "",
+    "Kode Sertifikasi": r.g.kodeSertifikasi || "", "Bidang Studi Sertifikasi": r.g.bidangSertifikasi || "", "Tahun Sertifikasi": r.g.tahunSertifikasi || "",
+    NRG: r.status === "ada" ? r.nrg : (r.nrg || "Belum ada NRG"), "Tahun Terbit NRG": r.tahunTerbit, "Kode di NRG": r.kodeNrg,
+    Keterangan: LBL[kat(r)], "Data EMIS per": r.g.emisSertifPada || "" }));
+  const pegBelum = rows.filter((r) => r.status === "belum" && (!fKab || r.g.kabkota === fKab)).map((r) => String(r.g.pegId || "").replace(/\D/g, "")).filter(Boolean);
+  const skrip = () => SKRIP_SERTIF_EMIS.replace("const PEG_MANUAL = [];", `const PEG_MANUAL = ${JSON.stringify(pegBelum)};`);
+  const unduhSkrip = () => {
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([skrip()], { type: "text/javascript" }));
+    a.download = `skrip_pembaruan_nrg_${(fKab || "Aceh").replace(/\s+/g, "_")}_${pegBelum.length}_guru.js`; a.click();
+  };
+  const salin = async () => { try { await navigator.clipboard.writeText(skrip()); setPesan(`Skrip untuk ${pegBelum.length.toLocaleString("id-ID")} guru tersalin — tempel di Console EMIS GTK.`); } catch (e) { setPesan("Gagal menyalin — pakai tombol Unduh skrip."); } };
+  const kartu = [["", "Bersertifikat (data EMIS)", rows.length, "stone"], ["ada", "Punya NRG", hitung("ada"), "emerald"], ["baru", "NRG baru 2026", hitung("baru"), "sky"], ["belum", "Belum ada NRG", hitung("belum"), "rose"], ["tidakcocok", "Kode NRG ≠ kode sertifikasi", hitung("tidakcocok"), "amber"]];
+  return (
+    <Card className="p-4 border-sky-200">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="check" size={16} /> Status NRG Guru Bersertifikat</h3>
+          <p className="text-xs text-stone-500 mt-0.5 max-w-3xl">NRG adalah syarat pembayaran TPG. Struktur NRG 12 digit: 2 digit pertama = tahun terbit, digit 3–5 = kode bidang studi sertifikasi (mis. 26 <strong>184</strong> 2100158 = terbit 2026, Fisika). Guru lulus PPG 2025 kini mulai menerima NRG berawalan 26 — perbarui daftar “Belum ada NRG” secara berkala dengan skrip di bawah.</p>
+        </div>
+        <div className="flex gap-2">
+          <button onClick={() => setBuka((b) => !b)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">{buka ? "Sembunyikan" : "Tampilkan daftar"}</button>
+          <button onClick={ekspor} disabled={!tampil.length} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1 disabled:opacity-40"><Icon name="download" size={12} /> Excel</button>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-3">
+        {kartu.map(([k, l, n, c]) => (
+          <button key={l} onClick={() => { setFSt(k); setBuka(true); setHal(0); }} className={`text-left rounded-lg p-2.5 border bg-${c}-50 border-${c}-200 ${fSt === k && buka ? "ring-2 ring-offset-1 ring-" + c + "-300" : ""}`}>
+            <p className={`text-[10px] uppercase text-${c}-700`}>{l}</p><p className={`text-lg font-bold text-${c}-800`}>{n.toLocaleString("id-ID")}</p>
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 p-3 rounded-lg bg-sky-50 border border-sky-200 text-xs">
+        <p className="font-semibold text-sky-900">Perbarui NRG tanpa menarik ulang semua guru</p>
+        <p className="text-sky-800 mt-0.5">Skrip berisi {pegBelum.length.toLocaleString("id-ID")} PEG ID guru “Belum ada NRG”{fKab ? ` di ${fKab}` : " se-Aceh"} (ikut filter kab/kota). Tempel di Console EMIS GTK (login Admin Kanwil), tunggu “SELESAI ✔”, lalu unggah file <code>pembaruan_sertif_nrg_*.csv</code> di kartu <strong>Lengkapi Sertifikasi &amp; Ijazah dari EMIS GTK</strong>. Skrip hanya membaca.</p>
+        <div className="flex flex-wrap gap-2 mt-2">
+          <button onClick={salin} disabled={!pegBelum.length} className="px-3 py-1.5 rounded-lg bg-[#0B4D3E] hover:bg-[#0d5c4a] text-white disabled:opacity-40">Salin skrip</button>
+          <button onClick={unduhSkrip} disabled={!pegBelum.length} className="px-3 py-1.5 rounded-lg border border-sky-300 bg-white hover:bg-sky-100 disabled:opacity-40">Unduh skrip (.js)</button>
+          {pesan && <span className="self-center text-sky-900">{pesan}</span>}
+        </div>
+      </div>
+      {buka && (
+        <div className="mt-4 space-y-3">
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-stone-50"><tr className="text-left text-stone-500"><th className="p-1.5">Kab/Kota</th><th className="p-1.5 text-right">Bersertifikat</th><th className="p-1.5 text-right">Belum ada NRG</th><th className="p-1.5 text-right">NRG baru 2026</th><th className="p-1.5 text-right">Kode tidak cocok</th></tr></thead>
+              <tbody>{rekap.map((r) => <tr key={r.k} className={`border-t cursor-pointer hover:bg-stone-50 ${fKab === r.k ? "bg-sky-50" : ""}`} onClick={() => { setFKab(fKab === r.k ? "" : r.k); setHal(0); }}><td className="p-1.5">{r.k}</td><td className="p-1.5 text-right">{r.n.toLocaleString("id-ID")}</td><td className="p-1.5 text-right text-rose-700">{r.belum.toLocaleString("id-ID")}</td><td className="p-1.5 text-right text-sky-700">{r.baru.toLocaleString("id-ID")}</td><td className="p-1.5 text-right text-amber-700">{r.tc.toLocaleString("id-ID")}</td></tr>)}</tbody>
+            </table>
+            <p className="text-[10px] text-stone-400 mt-1">Klik baris kab/kota untuk menyaring daftar dan skrip.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select className={inputCls + " w-56 text-xs"} value={fSt} onChange={(e) => { setFSt(e.target.value); setHal(0); }}>
+              <option value="">Semua</option>{Object.entries(LBL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+            <select className={inputCls + " w-48 text-xs"} value={fKab} onChange={(e) => { setFKab(e.target.value); setHal(0); }}>
+              <option value="">Semua Kab/Kota</option>{kabList.map((k) => <option key={k} value={k}>{k}</option>)}
+            </select>
+            <input className={inputCls + " w-56 text-xs"} placeholder="Cari nama/madrasah/PEG ID/NRG" value={q} onChange={(e) => { setQ(e.target.value); setHal(0); }} />
+            <span className="text-xs text-stone-500">{tampil.length.toLocaleString("id-ID")} guru</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-stone-50"><tr className="text-left text-stone-500"><th className="p-1.5">Nama</th><th className="p-1.5">Madrasah</th><th className="p-1.5">Sertifikasi</th><th className="p-1.5">NRG</th><th className="p-1.5">Keterangan</th></tr></thead>
+              <tbody>{tampil.slice(h * PER, h * PER + PER).map((r) => (
+                <tr key={r.g.id} className="border-t align-top">
+                  <td className="p-1.5">{r.g.nama}<div className="text-[10px] text-stone-400">PEG {r.g.pegId || "-"}</div></td>
+                  <td className="p-1.5">{r.g.madrasah}<div className="text-[10px] text-stone-400">{r.g.kabkota}</div></td>
+                  <td className="p-1.5">[{r.g.kodeSertifikasi || "-"}] {r.g.bidangSertifikasi}<div className="text-[10px] text-stone-400">{r.g.tahunSertifikasi}</div></td>
+                  <td className="p-1.5 font-mono">{r.status === "ada" ? r.nrg : <span className="text-rose-700 font-sans">{r.nrg || "Belum ada NRG"}</span>}{r.tahunTerbit && <div className="text-[10px] text-stone-400 font-sans">terbit {r.tahunTerbit} · kode {r.kodeNrg}</div>}</td>
+                  <td className="p-1.5">{LBL[kat(r)]}</td>
+                </tr>))}</tbody>
+            </table>
+          </div>
+          {maxHal > 0 && <div className="flex items-center gap-2 text-xs"><button disabled={h === 0} onClick={() => setHal(h - 1)} className="px-2 py-1 border rounded disabled:opacity-40">‹</button><span>Hal {h + 1} / {maxHal + 1}</span><button disabled={h >= maxHal} onClick={() => setHal(h + 1)} className="px-2 py-1 border rounded disabled:opacity-40">›</button></div>}
+        </div>
+      )}
+    </Card>
   );
 }
 
