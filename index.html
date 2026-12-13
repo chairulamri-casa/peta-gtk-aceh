@@ -6764,10 +6764,17 @@ function SegarkanGuruEmisCard({ list, activeYear, masterList }) {
     setProses(true); setSelesai("");
     try {
       const daftar = {}, detail = {};
+      let bukanGuru = 0;
       for (const f of files) {
         parseCsvTitikKoma(await f.text()).forEach((r) => {
           const peg = digit(r.peg); if (!peg) return;
-          if ("tab" in r || "lainnya" in r) detail[peg] = r; else if ("madrasah" in r || "nama" in r) daftar[peg] = r;
+          if ("tab" in r || "lainnya" in r) detail[peg] = r;
+          else if ("madrasah" in r || "nama" in r) {
+            // hanya PTK berfungsi Guru (tendik/fungsi lain dilewati) dan berstatus aktif
+            if (r.fungsi && !/guru/i.test(r.fungsi)) { bukanGuru++; return; }
+            if (r.statusPtk && !/aktif/i.test(r.statusPtk)) { bukanGuru++; return; }
+            daftar[peg] = r;
+          }
         });
       }
       const byNsm = {}; (masterList || []).forEach((m) => { const k = digit(m.nsm); if (k) byNsm[k] = m; });
@@ -6805,7 +6812,7 @@ function SegarkanGuruEmisCard({ list, activeYear, masterList }) {
       const tanpaPeg = list.data.filter((g) => tahunIni(g) && g.statusAktif !== "Non-Aktif" && !digit(g.pegId)).length;
       const cakupan = Object.keys(daftar).length / Math.max(1, aktifSekarang);
       setNonaktifkan(cakupan >= 0.9);
-      setRencana({ daftar: Object.keys(daftar).length, detail: Object.keys(detail).length, ubah, baru, pindah, gantiTugas, gantiStatus, hilang, tanpaPeg, cakupan, hariIni,
+      setRencana({ bukanGuru, daftar: Object.keys(daftar).length, detail: Object.keys(detail).length, ubah, baru, pindah, gantiTugas, gantiStatus, hilang, tanpaPeg, cakupan, hariIni,
         tanpaMaster: [...ubah.map((x) => x.e), ...baru.map((x) => x.e)].filter((e) => e.tanpaMaster).length });
     } catch (err) { setRencana({ error: String(err) }); }
     setProses(false);
@@ -6876,7 +6883,7 @@ function SegarkanGuruEmisCard({ list, activeYear, masterList }) {
       {R && (R.error ? <p className="text-xs text-rose-700 mt-2">Gagal membaca: {R.error}</p> : (
         <div className="mt-3 space-y-3">
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-            <Kotak l="Guru aktif di file" n={R.daftar} c="stone" s={R.detail ? `${R.detail.toLocaleString("id-ID")} dengan detail` : "tanpa file detail"} />
+            <Kotak l="Guru aktif di file" n={R.daftar} c="stone" s={(R.detail ? `${R.detail.toLocaleString("id-ID")} dengan detail` : "tanpa file detail") + (R.bukanGuru ? ` · ${R.bukanGuru.toLocaleString("id-ID")} non-guru dilewati` : "")} />
             <Kotak l="Diperbarui" n={R.ubah.length} c="emerald" />
             <Kotak l="Pindah madrasah" n={R.pindah.length} c="sky" />
             <Kotak l="Tugas berubah" n={R.gantiTugas.length} c="indigo" />
