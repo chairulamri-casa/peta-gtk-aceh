@@ -619,11 +619,11 @@ const _progresListeners = new Set();
 const laporProgres = (table, n, total) => { PROGRES_MUAT[table] = { n, total }; _progresListeners.forEach((f) => f({ ...PROGRES_MUAT })); };
 // tahun: bila diisi, hanya baris tahun ajaran itu (plus baris lama tanpa kolom tahunAjaran) yang diambil —
 // jauh lebih ringan daripada memuat semua tahun sekaligus.
-async function supabaseFetchAll(table, tahun) {
+// Ambil semua baris (berhalaman 1000, maks 4 permintaan sekaligus, dengan coba ulang).
+async function supabaseFetchPaged(table, query, label) {
   await ensureFreshToken();
   const pageSize = 1000;
-  const filter = tahun ? `&or=(data->>tahunAjaran.eq.${encodeURIComponent(tahun)},data->>tahunAjaran.is.null)` : "";
-  const url = `${SUPABASE_URL}/rest/v1/${table}?select=id,data&order=id${filter}`;
+  const url = `${SUPABASE_URL}/rest/v1/${table}?${query}`;
   const ambilHalaman = async (from, withCount) => {
     for (let coba = 1; coba <= 4; coba++) {
       try {
@@ -636,29 +636,64 @@ async function supabaseFetchAll(table, tahun) {
   };
   const first = await ambilHalaman(0, true);
   let allRows = [...first.rows];
-  const contentRange = first.res.headers.get("content-range") || "";
-  const totalMatch = contentRange.match(/\/(\d+)$/);
+  const totalMatch = (first.res.headers.get("content-range") || "").match(/\/(\d+)$/);
   const total = totalMatch ? parseInt(totalMatch[1], 10) : null;
-  laporProgres(table, allRows.length, total || allRows.length);
+  if (label) laporProgres(label, allRows.length, total || allRows.length);
   if (total && total > first.rows.length) {
-    // Sisa halaman diambil paralel tapi DIBATASI 4 sekaligus (dulu semua sekaligus → server gratis kewalahan)
     const froms = []; for (let f = pageSize; f < total; f += pageSize) froms.push(f);
     const hasil = new Array(froms.length);
     let idx = 0, selesai = first.rows.length;
-    const pekerja = async () => { while (idx < froms.length) { const k = idx++; const h = await ambilHalaman(froms[k]); hasil[k] = h.rows; selesai += h.rows.length; laporProgres(table, selesai, total); } };
+    const pekerja = async () => { while (idx < froms.length) { const k = idx++; const h = await ambilHalaman(froms[k]); hasil[k] = h.rows; selesai += h.rows.length; if (label) laporProgres(label, selesai, total); } };
     await Promise.all(Array.from({ length: Math.min(4, froms.length) }, pekerja));
     hasil.forEach((rows) => { allRows = allRows.concat(rows); });
   } else if (!total && first.rows.length === pageSize) {
     let from = pageSize;
-    while (true) {
-      const h = await ambilHalaman(from);
-      allRows = allRows.concat(h.rows);
-      laporProgres(table, allRows.length, allRows.length);
-      if (h.rows.length < pageSize) break;
-      from += pageSize;
-    }
+    while (true) { const h = await ambilHalaman(from); allRows = allRows.concat(h.rows); if (h.rows.length < pageSize) break; from += pageSize; }
   }
-  return allRows.map((r) => r.data);
+  return allRows;
+}
+// ---- Cache lokal (IndexedDB) supaya PETA tidak mengunduh ulang puluhan ribu baris setiap dibuka ----
+// Pembukaan berikutnya hanya mengambil baris yang BERUBAH (updated_at) + daftar ID (ringan) untuk mendeteksi yang dihapus.
+const IDB_NAMA = "peta-gtk-cache", IDB_STORE = "tabel", CACHE_VERSI = 1;
+const idbBuka = () => new Promise((res, rej) => { const r = indexedDB.open(IDB_NAMA, 1); r.onupgradeneeded = () => r.result.createObjectStore(IDB_STORE); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+async function idbGet(k) { try { const db = await idbBuka(); return await new Promise((res) => { const q = db.transaction(IDB_STORE).objectStore(IDB_STORE).get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); } catch (e) { return null; } }
+async function idbSet(k, v) { try { const db = await idbBuka(); await new Promise((res) => { const tx = db.transaction(IDB_STORE, "readwrite"); tx.objectStore(IDB_STORE).put(v, k); tx.oncomplete = res; tx.onerror = res; tx.onabort = res; }); } catch (e) {} }
+async function idbHapusSemua() { try { const db = await idbBuka(); await new Promise((res) => { const tx = db.transaction(IDB_STORE, "readwrite"); tx.objectStore(IDB_STORE).clear(); tx.oncomplete = res; tx.onerror = res; }); } catch (e) {} }
+const maxUpdated = (rows, awal) => rows.reduce((m, r) => (r.updated_at && r.updated_at > m ? r.updated_at : m), awal || "");
+// tahun: bila diisi, hanya baris tahun ajaran itu (plus baris lama tanpa kolom tahunAjaran).
+async function supabaseFetchAll(table, tahun) {
+  const filter = tahun ? `&or=(data->>tahunAjaran.eq.${encodeURIComponent(tahun)},data->>tahunAjaran.is.null)` : "";
+  const key = `${table}|${tahun || "*"}`;
+  const cache = await idbGet(key);
+  const segar = cache && cache.versi === CACHE_VERSI && Date.now() - cache.fullAt < 7 * 86400000 && cache.rows;
+  if (!segar) {
+    let rows;
+    try { rows = await supabaseFetchPaged(table, `select=id,data,updated_at&order=id${filter}`, table); }
+    catch (e) {
+      // Tabel tanpa kolom updated_at → muat biasa tanpa cache
+      if (!/\((400|42703)\)/.test(String(e.message))) throw e;
+      return (await supabaseFetchPaged(table, `select=id,data&order=id${filter}`, table)).map((r) => r.data);
+    }
+    const map = {}; rows.forEach((r) => { map[r.id] = r.data; });
+    await idbSet(key, { versi: CACHE_VERSI, fullAt: Date.now(), lastSync: maxUpdated(rows), rows: map });
+    return rows.map((r) => r.data);
+  }
+  // Mundur 30 menit sebagai pengaman beda jam antarperangkat (updated_at diisi oleh jam perangkat penyimpan).
+  const sejak = cache.lastSync ? new Date(Date.parse(cache.lastSync) - 30 * 60000).toISOString() : "1970-01-01T00:00:00Z";
+  const delta = await supabaseFetchPaged(table, `select=id,data,updated_at&order=id${filter}&updated_at=gt.${encodeURIComponent(sejak)}`, null);
+  const ids = await supabaseFetchPaged(table, `select=id&order=id${filter}`, table);
+  const map = cache.rows;
+  delta.forEach((r) => { map[r.id] = r.data; });
+  const kurang = ids.map((r) => r.id).filter((id) => !(id in map));
+  for (let i = 0; i < kurang.length; i += 200) {
+    const part = await supabaseFetchPaged(table, `select=id,data,updated_at&id=in.(${kurang.slice(i, i + 200).map(encodeURIComponent).join(",")})`, null);
+    part.forEach((r) => { map[r.id] = r.data; delta.push(r); });
+  }
+  const adaId = new Set(ids.map((r) => String(r.id)));
+  const baru = {}; Object.keys(map).forEach((id) => { if (adaId.has(String(id))) baru[id] = map[id]; });
+  await idbSet(key, { versi: CACHE_VERSI, fullAt: cache.fullAt, lastSync: maxUpdated(delta, cache.lastSync), rows: baru });
+  laporProgres(table, ids.length, ids.length);
+  return ids.map((r) => baru[r.id]).filter(Boolean);
 }
 // Dikirim bertahap (per 500 baris), bukan sekaligus 29.000 dalam satu permintaan — supaya
 // tidak kena batas ukuran permintaan dan supaya lebih tahan kalau koneksi sempat terputus
@@ -9787,6 +9822,7 @@ function BackupRestoreCard({ guruList, rombelList, isianList, masterList, profil
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <button onClick={downloadBackup} className="px-4 py-2 text-sm rounded-lg bg-[#0B4D3E] text-white hover:bg-[#0d5c4a] flex items-center gap-1.5"><Icon name="download" size={14} /> Unduh Cadangan (JSON — untuk Pulihkan)</button>
         <button onClick={downloadBackupExcel} className="px-4 py-2 text-sm rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1.5"><Icon name="download" size={14} /> Unduh Cadangan (Excel — untuk dibaca manual)</button>
+        <button onClick={async () => { if (!window.confirm("Hapus cache lokal di perangkat ini dan muat ulang SEMUA data dari server? (data di server tidak berubah)")) return; await idbHapusSemua(); location.reload(); }} className="px-4 py-2 text-sm rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1.5" title="Pakai bila data di layar terasa tidak sama dengan perangkat lain">↻ Muat ulang penuh dari server</button>
         <label className="px-4 py-2 text-sm rounded-lg border border-stone-300 hover:bg-stone-50 cursor-pointer flex items-center gap-1.5">
           <Icon name="upload" size={14} /> Pulihkan dari File Cadangan (JSON)
           <input type="file" accept=".json" className="hidden" onChange={handlePickFile} />
