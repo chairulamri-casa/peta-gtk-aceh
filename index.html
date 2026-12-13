@@ -6746,6 +6746,10 @@ function BelumBerpasanganCard({ hasil, activeYear }) {
    Kunci: PEG ID. Guru yang ada → diperbarui (madrasah, tugas, status, NIP, NRG, tgl lahir, JK, pangkat); guru baru → ditambah;
    guru PETA yang tidak ada lagi di daftar aktif EMIS → ditandai Non-Aktif (tidak dihapus). Mapel & data sertifikasi tetap. */
 const ALASAN_NONAKTIF_EMIS = "Tidak tercatat aktif di EMIS GTK";
+// Kelas status kepegawaian — teks PETA lama (mis. "GTY/PTY", "PNS Kemenag") tidak ditimpa bila kelasnya sama dengan EMIS.
+const kelasStatusPeg = (x) => { const t = norm(x); if (!t) return ""; if (/\bnon\b|non-|bukan/.test(t)) return "NON-ASN"; if (/pppk|p3k/.test(t)) return "P3K"; if (/cpns/.test(t)) return "CPNS"; if (/\bpns\b|pns /.test(t) || t === "pns") return "PNS"; return "NON-ASN"; };
+// Tugas PETA yang bukan jabatan tambahan EMIS (Guru Kelas, Wali Kelas, dll.) dipertahankan bila EMIS "Tidak Menjabat".
+const tugasLokalPeta = (t) => isGuruKelasTugas(t) || /wali kelas|guru mapel|guru bk|bimbingan|pembina|piket|ekstra|osim|osis/i.test(t || "");
 function jenjangDariNamaMadrasah(n) {
   const s = (n || "").toUpperCase().trim();
   if (/^(RA|RAUDHATUL|RAUDLATUL)\b/.test(s)) return "RA";
@@ -6803,8 +6807,11 @@ function SegarkanGuruEmisCard({ list, activeYear, masterList }) {
         if (!g) { baru.push({ peg, e }); return; }
         const pindahMad = regKey(e.nsm, e.madrasah, e.kabkota) !== regKey(g.nsm, g.madrasah, g.kabkota);
         if (pindahMad) pindah.push({ g, e });
-        if (norm(e.tugas) !== norm(/^tidak menjabat$/i.test(g.tugas || "") ? "" : g.tugas)) gantiTugas.push({ g, e });
-        if (e.statusKepegawaian && norm(e.statusKepegawaian) !== norm(g.statusKepegawaian)) gantiStatus.push({ g, e });
+        const tugasLama = /^tidak menjabat$/i.test(g.tugas || "") ? "" : (g.tugas || "");
+        e.tugasFinal = !e.tugas && tugasLokalPeta(tugasLama) ? tugasLama : e.tugas;
+        if (norm(e.tugasFinal) !== norm(tugasLama)) gantiTugas.push({ g, e });
+        e.statusFinal = e.statusKepegawaian && kelasStatusPeg(e.statusKepegawaian) !== kelasStatusPeg(g.statusKepegawaian) ? e.statusKepegawaian : (g.statusKepegawaian || e.statusKepegawaian);
+        if (norm(e.statusFinal) !== norm(g.statusKepegawaian)) gantiStatus.push({ g, e });
         ubah.push({ g, e, pindahMad });
       });
       const hilang = Object.entries(petaByPeg).filter(([p, g]) => !daftar[p] && g.statusAktif !== "Non-Aktif").map(([, g]) => g);
@@ -6830,8 +6837,8 @@ function SegarkanGuruEmisCard({ list, activeYear, masterList }) {
       "Madrasah Baru (EMIS)": e.madrasah, "Kab/Kota Baru": e.kabkota, "Jenjang Baru": e.jenjang, "Mapel di PETA": g.mapel || "", "Perlu cek mapel": g.jenjang !== e.jenjang ? "Ya — jenjang berubah" : "" })));
     tambah("Guru Baru", R.baru.map(({ peg, e }, i) => ({ No: i + 1, Nama: e.nama, "PEG ID": peg, "NIP/NUPTK": e.nip, Status: e.statusKepegawaian, Madrasah: e.madrasah, NSM: e.nsm, "Kab/Kota": e.kabkota, Jenjang: e.jenjang, Tugas: e.tugas, "Mapel": "(belum ada — lengkapi)" })));
     tambah("Dinonaktifkan", (nonaktifkan ? R.hilang : []).map((g, i) => { const ip = infoPensiunGuru(g); return { No: i + 1, Nama: g.nama, "PEG ID": g.pegId, "NIP/NUPTK": g.nip || "", Madrasah: g.madrasah, "Kab/Kota": g.kabkota, Mapel: g.mapel || "", Status: g.statusKepegawaian || "", "TMT Pensiun (proyeksi)": ip.tmt ? ymdLokal(ip.tmt) : "", Dugaan: ip.sisa && ip.sisa.bulan <= 0 ? "Kemungkinan sudah pensiun" : "" }; }));
-    tambah("Tugas Berubah", R.gantiTugas.map(({ g, e }, i) => ({ No: i + 1, Nama: e.nama, "PEG ID": g.pegId, Madrasah: e.madrasah, "Tugas Lama": g.tugas || "-", "Tugas Baru (EMIS)": e.tugas || "-" })));
-    tambah("Status Berubah", R.gantiStatus.map(({ g, e }, i) => ({ No: i + 1, Nama: e.nama, "PEG ID": g.pegId, Madrasah: e.madrasah, "Status Lama": g.statusKepegawaian || "-", "Status Baru (EMIS)": e.statusKepegawaian })));
+    tambah("Tugas Berubah", R.gantiTugas.map(({ g, e }, i) => ({ No: i + 1, Nama: e.nama, "PEG ID": g.pegId, Madrasah: e.madrasah, "Tugas Lama": g.tugas || "-", "Tugas Baru": e.tugasFinal || "-", "Tugas di EMIS": e.tugas || "Tidak Menjabat" })));
+    tambah("Status Berubah", R.gantiStatus.map(({ g, e }, i) => ({ No: i + 1, Nama: e.nama, "PEG ID": g.pegId, Madrasah: e.madrasah, "Status Lama": g.statusKepegawaian || "-", "Status Baru (EMIS)": e.statusFinal })));
     XLSX.writeFile(wb, `Perubahan_Data_Guru_EMIS_${R.hariIni}.xlsx`);
   };
   const terapkan = () => {
@@ -6840,7 +6847,7 @@ function SegarkanGuruEmisCard({ list, activeYear, masterList }) {
     const mapUbah = new Map(R.ubah.map((x) => [x.g.id, x.e]));
     const setHilang = new Set(nonaktifkan ? R.hilang.map((g) => g.id) : []);
     const isi = (g, e) => {
-      const n = { ...g, nama: e.nama || g.nama, statusKepegawaian: e.statusKepegawaian || g.statusKepegawaian, tugas: e.tugas,
+      const n = { ...g, nama: e.nama || g.nama, statusKepegawaian: e.statusFinal || g.statusKepegawaian, statusEmis: e.statusKepegawaian || "", tugas: e.tugasFinal != null ? e.tugasFinal : e.tugas,
         madrasah: e.madrasah || g.madrasah, nsm: e.nsm || g.nsm, kabkota: e.kabkota || g.kabkota, jenjang: e.jenjang || g.jenjang, emisGuruPada: R.hariIni };
       if (e.nip) n.nip = e.nip;
       if (e.nrg) n.nrg = e.nrg;
