@@ -6630,10 +6630,10 @@ function SertifikasiEmisImportCard({ list, activeYear }) {
       const lainTahun = {};
       list.data.forEach((g) => { const p = String(g.pegId || "").replace(/\D/g, ""); if (!p || (g.tahunAjaran || defaultTahunAjaran()) === activeYear) return; const ta = g.tahunAjaran || ""; if (!lainTahun[p] || ta > (lainTahun[p].tahunAjaran || "")) lainTahun[p] = g; });
       const daftarEmis = Object.keys(map).filter((p) => !pegPeta.has(p)).map((p) => ({ peg: p, r: map[p], lama: lainTahun[p] || null }));
-      const daftarPeta = list.data.filter((g) => { const p = String(g.pegId || "").replace(/\D/g, ""); return p && (g.tahunAjaran || defaultTahunAjaran()) === activeYear && !map[p]; });
+      const daftarPeta = list.data.filter((g) => { const p = String(g.pegId || "").replace(/\D/g, ""); return p && g.statusAktif !== "Non-Aktif" && (g.tahunAjaran || defaultTahunAjaran()) === activeYear && !map[p]; });
       const tanpaPeg = list.data.filter((g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear && !String(g.pegId || "").replace(/\D/g, "")).length;
       setHasil({ total, unik: Object.keys(map).length, cocok, berubah, sertBaru, tanpaDiPeta: daftarEmis.length,
-        tanpaDiEmis: [...pegPeta].filter((p) => !map[p]).length, daftarEmis, daftarPeta, tanpaPeg, sebagian: Object.keys(map).length < pegPeta.size * 0.5 });
+        tanpaDiEmis: daftarPeta.length, daftarEmis, daftarPeta, tanpaPeg, sebagian: Object.keys(map).length < pegPeta.size * 0.5 });
     } catch (e) { setHasil({ error: String(e) }); }
     setProses(false);
   };
@@ -6792,7 +6792,7 @@ function SegarkanGuruEmisCard({ list, activeYear, masterList }) {
         const jk = (d && d.jenisKelamin) || (nip.length === 18 ? (nip[14] === "2" ? "P" : nip[14] === "1" ? "L" : "") : "");
         return {
           nama: r.nama, nip: nip || "", nrg: /^\d{12}$/.test(digit(r.nrg)) ? digit(r.nrg) : "",
-          statusKepegawaian: r.statusKepegawaian || "", tugas: /^tidak menjabat$/i.test(r.tugas || "") ? "" : (r.tugas || ""),
+          statusKepegawaian: r.statusKepegawaian || "", tugas: /^\s*tidak\s+menjabat\W*$/i.test(r.tugas || "") ? "" : (r.tugas || ""),
           madrasah: m ? m.nama : r.madrasah, nsm: r.nsm || (m && m.nsm) || "",
           kabkota: m ? m.kabkota : normalizeKabKota((r.kabkota || "").replace(/^Kab\.\s*/i, "")),
           jenjang: m ? m.jenjang : (jenjangDariNamaMadrasah(r.madrasah) || ""),
@@ -6807,7 +6807,7 @@ function SegarkanGuruEmisCard({ list, activeYear, masterList }) {
         if (!g) { baru.push({ peg, e }); return; }
         const pindahMad = regKey(e.nsm, e.madrasah, e.kabkota) !== regKey(g.nsm, g.madrasah, g.kabkota);
         if (pindahMad) pindah.push({ g, e });
-        const tugasLama = /^tidak menjabat$/i.test(g.tugas || "") ? "" : (g.tugas || "");
+        const tugasLama = /^\s*tidak\s+menjabat\W*$/i.test(g.tugas || "") ? "" : (g.tugas || "");
         e.tugasFinal = !e.tugas && tugasLokalPeta(tugasLama) ? tugasLama : e.tugas;
         if (norm(e.tugasFinal) !== norm(tugasLama)) gantiTugas.push({ g, e });
         e.statusFinal = e.statusKepegawaian && kelasStatusPeg(e.statusKepegawaian) !== kelasStatusPeg(g.statusKepegawaian) ? e.statusKepegawaian : (g.statusKepegawaian || e.statusKepegawaian);
