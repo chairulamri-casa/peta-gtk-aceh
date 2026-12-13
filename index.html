@@ -6578,8 +6578,14 @@ function SertifikasiEmisImportCard({ list, activeYear }) {
         return n;
       });
       list.setData(next);
-      setHasil({ total, unik: Object.keys(map).length, cocok, berubah, sertBaru, tanpaDiPeta: Object.keys(map).filter((p) => !pegPeta.has(p)).length,
-        tanpaDiEmis: [...pegPeta].filter((p) => !map[p]).length });
+      // Daftar yang belum berpasangan, untuk verifikasi ke Kankemenag kab/kota
+      const lainTahun = {};
+      list.data.forEach((g) => { const p = String(g.pegId || "").replace(/\D/g, ""); if (!p || (g.tahunAjaran || defaultTahunAjaran()) === activeYear) return; const ta = g.tahunAjaran || ""; if (!lainTahun[p] || ta > (lainTahun[p].tahunAjaran || "")) lainTahun[p] = g; });
+      const daftarEmis = Object.keys(map).filter((p) => !pegPeta.has(p)).map((p) => ({ peg: p, r: map[p], lama: lainTahun[p] || null }));
+      const daftarPeta = list.data.filter((g) => { const p = String(g.pegId || "").replace(/\D/g, ""); return p && (g.tahunAjaran || defaultTahunAjaran()) === activeYear && !map[p]; });
+      const tanpaPeg = list.data.filter((g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear && !String(g.pegId || "").replace(/\D/g, "")).length;
+      setHasil({ total, unik: Object.keys(map).length, cocok, berubah, sertBaru, tanpaDiPeta: daftarEmis.length,
+        tanpaDiEmis: [...pegPeta].filter((p) => !map[p]).length, daftarEmis, daftarPeta, tanpaPeg });
     } catch (e) { setHasil({ error: String(e) }); }
     setProses(false);
   };
@@ -6603,7 +6609,86 @@ function SertifikasiEmisImportCard({ list, activeYear }) {
           <div className="rounded-lg bg-amber-50 border border-amber-200 p-2"><p className="text-amber-700">Belum ada pasangannya</p><p className="text-[11px]">{hasil.tanpaDiPeta.toLocaleString("id-ID")} PEG ID EMIS tidak ada di PETA · {hasil.tanpaDiEmis.toLocaleString("id-ID")} guru PETA belum ada di file</p></div>
         </div>
       ))}
+      {hasil && !hasil.error && <BelumBerpasanganCard hasil={hasil} activeYear={activeYear} />}
     </Card>
+  );
+}
+
+/* Kartu: guru yang belum berpasangan antara EMIS GTK (guru aktif) dan Data Guru PETA */
+function BelumBerpasanganCard({ hasil, activeYear }) {
+  const { daftarEmis = [], daftarPeta = [], tanpaPeg = 0 } = hasil;
+  const [kab, setKab] = useState("");
+  const kabList = useMemo(() => [...new Set(daftarPeta.map((g) => g.kabkota).concat(daftarEmis.map((d) => d.lama && d.lama.kabkota)).filter(Boolean))].sort(), [daftarEmis, daftarPeta]);
+  const pernahDiPeta = daftarEmis.filter((d) => d.lama).length;
+  const lewatBup = useMemo(() => daftarPeta.filter((g) => { const s = infoPensiunGuru(g).sisa; return s && s.bulan <= 0; }).length, [daftarPeta]);
+  const peta = daftarPeta.filter((g) => !kab || g.kabkota === kab);
+  const emis = daftarEmis.filter((d) => !kab || (d.lama && d.lama.kabkota === kab));
+  const rekapKab = useMemo(() => {
+    const m = {};
+    daftarPeta.forEach((g) => { const k = g.kabkota || "(tanpa kab/kota)"; (m[k] = m[k] || { peta: 0, emis: 0 }).peta++; });
+    daftarEmis.forEach((d) => { const k = (d.lama && d.lama.kabkota) || "(belum diketahui)"; (m[k] = m[k] || { peta: 0, emis: 0 }).emis++; });
+    return Object.entries(m).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [daftarEmis, daftarPeta]);
+  const tgl = ymdLokal(new Date());
+  const unduh = () => {
+    const wb = XLSX.utils.book_new();
+    const info = [
+      ["DAFTAR GURU BELUM BERPASANGAN — EMIS GTK (GURU AKTIF) vs DATA GURU PETA-GTK ACEH"],
+      ["Tahun Ajaran PETA", activeYear], ["Tanggal pencocokan", tgl], ["Filter kab/kota", kab || "Semua"], [],
+      ["Lembar", "Isi", "Jumlah", "Tindak lanjut yang disarankan"],
+      ["Di PETA, tidak aktif di EMIS", "Guru tercatat di Data Guru PETA TA " + activeYear + " tetapi PEG ID-nya tidak ada di daftar guru aktif EMIS GTK", peta.length, "Konfirmasi ke Kankemenag kab/kota: pensiun, meninggal, mutasi keluar, alih tugas (pengawas/struktural), nonaktif, atau PEG ID salah. Bila benar tidak aktif, keluarkan dari Data Guru PETA."],
+      ["Aktif di EMIS, tidak ada di PETA", "PEG ID guru aktif EMIS GTK yang tidak ada di Data Guru PETA TA " + activeYear, emis.length, "Konfirmasi: guru baru, mutasi masuk, atau terlewat saat impor. Bila benar aktif, tambahkan ke Data Guru PETA beserta madrasah dan mapelnya."],
+      [],
+      ["Catatan: file CSV tarikan EMIS hanya memuat PEG ID dan data sertifikasi/ijazah. Nama dan madrasah pada lembar 'Aktif di EMIS' diambil dari data PETA tahun ajaran sebelumnya bila ada; selebihnya perlu dicek di EMIS GTK dengan mencari PEG ID."],
+      ["Data ini untuk keperluan internal bidang; jangan disebarkan ke publik dalam bentuk by name."],
+    ];
+    const wsI = XLSX.utils.aoa_to_sheet(info); wsI["!cols"] = [{ wch: 32 }, { wch: 70 }, { wch: 10 }, { wch: 90 }];
+    XLSX.utils.book_append_sheet(wb, wsI, "Keterangan");
+    const wsR = XLSX.utils.json_to_sheet(rekapKab.filter(([k]) => !kab || k === kab).map(([k, v], i) => ({ No: i + 1, "Kab/Kota": k, "Di PETA, tidak aktif di EMIS": v.peta, "Aktif di EMIS, tidak ada di PETA": v.emis })));
+    wsR["!cols"] = [{ wch: 5 }, { wch: 26 }, { wch: 28 }, { wch: 30 }];
+    XLSX.utils.book_append_sheet(wb, wsR, "Rekap per Kab-Kota");
+    const urut = [...peta].sort((a, b) => (a.kabkota || "").localeCompare(b.kabkota || "") || (a.madrasah || "").localeCompare(b.madrasah || "") || (a.nama || "").localeCompare(b.nama || ""));
+    const wsP = XLSX.utils.json_to_sheet(urut.map((g, i) => {
+      const p = infoPensiunGuru(g);
+      const lewat = p.sisa && p.sisa.bulan <= 0;
+      return { No: i + 1, "Kab/Kota": g.kabkota || "", Madrasah: g.madrasah || "", NSM: g.nsm || "", Jenjang: g.jenjang || "", Nama: g.nama || "", "PEG ID": g.pegId || "", "NIP/NUPTK": g.nip || "", "L/P": g.jenisKelamin === "P" ? "P" : "L", "Status Kepegawaian": g.statusKepegawaian || "", "Mata Pelajaran": g.mapel || "", "Tugas Tambahan": g.tugas || "", "Tanggal Lahir": p.tgl ? ymdLokal(new Date(p.tgl)) : "", "TMT Pensiun (proyeksi BUP 60)": p.tmt ? ymdLokal(p.tmt) : "", "Dugaan": lewat ? "Kemungkinan sudah pensiun" : "", "Hasil Konfirmasi": "", Keterangan: "" };
+    }));
+    wsP["!cols"] = [5, 18, 34, 14, 8, 30, 18, 22, 5, 16, 24, 22, 13, 16, 24, 22, 24].map((w) => ({ wch: w }));
+    XLSX.utils.book_append_sheet(wb, wsP, "Di PETA tdk aktif EMIS");
+    const urutE = [...emis].sort((a, b) => ((a.lama && a.lama.kabkota) || "~").localeCompare((b.lama && b.lama.kabkota) || "~") || a.peg.localeCompare(b.peg));
+    const wsE = XLSX.utils.json_to_sheet(urutE.map((d, i) => ({ No: i + 1, "PEG ID": d.peg,
+      "Nama (data PETA lama)": d.lama ? d.lama.nama || "" : "", "Madrasah (data PETA lama)": d.lama ? d.lama.madrasah || "" : "", "Kab/Kota (data PETA lama)": d.lama ? d.lama.kabkota || "" : "", "TA Data Lama": d.lama ? d.lama.tahunAjaran || "" : "",
+      "Kode Sertifikasi": d.r.kode || "", "Bidang Studi Sertifikasi": d.r.mapelSert || "", NRG: d.r.nrg || "", "Pendidikan Tertinggi": d.r.jenjangTertinggi || "", "Jurusan S-1": d.r.jurusanS1 || "", "PT S-1": d.r.ptS1 || "",
+      "Nama (isi dari EMIS)": "", "Madrasah (isi dari EMIS)": "", "Mapel (isi dari EMIS)": "", "Hasil Konfirmasi": "" })));
+    wsE["!cols"] = [5, 18, 30, 34, 18, 12, 10, 30, 16, 12, 28, 30, 28, 30, 20, 22].map((w) => ({ wch: w }));
+    XLSX.utils.book_append_sheet(wb, wsE, "Aktif EMIS tdk di PETA");
+    XLSX.writeFile(wb, `Guru_Belum_Berpasangan_EMIS_PETA_${(kab || "Aceh").replace(/\s+/g, "_")}_${tgl}.xlsx`);
+  };
+  if (!daftarEmis.length && !daftarPeta.length) return null;
+  return (
+    <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/40 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="font-semibold text-sm text-amber-900">Daftar guru belum berpasangan — bahan verifikasi ke Kankemenag kab/kota</p>
+          <p className="text-[11px] text-stone-600">{daftarPeta.length.toLocaleString("id-ID")} guru di PETA tidak ada di guru aktif EMIS · {daftarEmis.length.toLocaleString("id-ID")} guru aktif EMIS tidak ada di PETA ({pernahDiPeta.toLocaleString("id-ID")} di antaranya pernah tercatat di PETA tahun ajaran lain){tanpaPeg ? ` · ${tanpaPeg.toLocaleString("id-ID")} guru PETA TA ${activeYear} belum punya PEG ID` : ""}</p>
+          {lewatBup > 0 && <p className="text-[11px] text-rose-700">{lewatBup.toLocaleString("id-ID")} dari guru PETA yang tidak aktif di EMIS sudah melewati BUP 60 tahun menurut tanggal lahir/NIP — kemungkinan besar sudah pensiun.</p>}
+        </div>
+        <div className="flex items-center gap-2">
+          <select value={kab} onChange={(e) => setKab(e.target.value)} className="text-xs border rounded-lg px-2 py-1.5 bg-white">
+            <option value="">Semua kab/kota</option>
+            {kabList.map((k) => <option key={k} value={k}>{k}</option>)}
+          </select>
+          <button onClick={unduh} className="px-3 py-1.5 text-xs rounded-lg bg-[#0B4D3E] hover:bg-[#0d5c4a] text-white flex items-center gap-1.5"><Icon name="sheet" size={13} /> Unduh Excel</button>
+        </div>
+      </div>
+      <div className="overflow-x-auto mt-2 max-h-72 overflow-y-auto">
+        <table className="w-full text-[11px]">
+          <thead className="bg-white sticky top-0"><tr className="text-left text-stone-500"><th className="p-1.5">Kab/Kota</th><th className="p-1.5 text-right">Di PETA, tidak aktif di EMIS</th><th className="p-1.5 text-right">Aktif di EMIS, tidak ada di PETA*</th></tr></thead>
+          <tbody>{rekapKab.filter(([k]) => !kab || k === kab).map(([k, v]) => <tr key={k} className="border-t border-amber-100"><td className="p-1.5">{k}</td><td className="p-1.5 text-right">{v.peta.toLocaleString("id-ID")}</td><td className="p-1.5 text-right">{v.emis.toLocaleString("id-ID")}</td></tr>)}</tbody>
+        </table>
+      </div>
+      <p className="text-[10px] text-stone-500 mt-1">* CSV EMIS hanya berisi PEG ID; kab/kota diambil dari data PETA tahun ajaran lain bila ada, sisanya “(belum diketahui)”. Daftar ini hilang bila halaman dimuat ulang — unduh Excel segera setelah impor. Data by name untuk internal bidang.</p>
+    </div>
   );
 }
 
@@ -6792,12 +6877,22 @@ const LINEAR737 = {"sert":{"RA":[{"b":"Pendidikan Guru PAUD","k":"020","m":["Gur
 const _nmL = (x) => norm(x).replace(/[’'`]/g, "").replace(/olah raga/g, "olahraga").replace(/kewarganegar aan/g, "kewarganegaraan").replace(/\s+/g, " ").replace(/\s*-\s*/g, "-");
 const _stopL = new Set(["dan", "atau", "dan/atau", "&", "/", "-", "untuk", "kelas"]);
 const _tokL = (x) => x.replace(/[(),/]/g, " ").split(/\s+/).filter((t) => t && !_stopL.has(t));
+const _aliasCacheL = new Map(), _cocokCacheL = new Map(), _refCacheL = new Map(), _cekCacheL = new Map();
 function aliasMapelL(x) {
+  const ck = String(x || ""); if (_aliasCacheL.has(ck)) return _aliasCacheL.get(ck);
+  const hasil = aliasMapelL0(x); _aliasCacheL.set(ck, hasil); return hasil;
+}
+function aliasMapelL0(x) {
   const n = _nmL(x); const out = new Set([n, n.replace(/\s*\(.*?\)\s*/g, " ").trim()]);
   const ab = n.match(/\(([^)]+)\)/); if (ab) out.add(ab[1].trim());
   return [...out].filter(Boolean);
 }
 function mapelCocokL(petaMapel, kmaMapel) {
+  const ck = petaMapel + "\u0001" + kmaMapel;
+  if (_cocokCacheL.has(ck)) return _cocokCacheL.get(ck);
+  const v = mapelCocokL0(petaMapel, kmaMapel); _cocokCacheL.set(ck, v); return v;
+}
+function mapelCocokL0(petaMapel, kmaMapel) {
   const a = aliasMapelL(petaMapel), b = aliasMapelL(kmaMapel);
   // cocok bila sama, atau semua kata (≥2) dari yang lebih pendek ada di yang lebih panjang — "Pendidikan" saja tidak cukup
   return a.some((x) => b.some((y) => {
@@ -6821,6 +6916,11 @@ function targetMapelL(mapel) {
   return [mapel];
 }
 function referensiLinearitas(jenjang, mapel) {
+  const ck = jenjang + "|" + mapel;
+  if (!_refCacheL.has(ck)) _refCacheL.set(ck, referensiLinearitas0(jenjang, mapel));
+  return _refCacheL.get(ck);
+}
+function referensiLinearitas0(jenjang, mapel) {
   const tgt = targetMapelL(mapel);
   const j = jenjang === "RA" ? "RA" : jenjang;
   const sert = (LINEAR737.sert[j] || []).filter((r) => r.m.some((m) => tgt.some((t) => mapelCocokL(t, m))));
@@ -6830,6 +6930,11 @@ function referensiLinearitas(jenjang, mapel) {
 const _kodeSet = (k) => String(k || "").split(/[\/,;\s]+/).map((x) => x.replace(/^0+/, "")).filter(Boolean);
 // → { status: "linear" | "tidak" | "tidak-dinilai", dasar, ref }
 function cekLinearitas(g, jenjangTujuan, mapelTujuan) {
+  const ck = [jenjangTujuan, mapelTujuan, g.kodeSertifikasi || "", g.bidangSertifikasi || "", g.jurusan || ""].join("|");
+  if (!_cekCacheL.has(ck)) _cekCacheL.set(ck, cekLinearitas0(g, jenjangTujuan, mapelTujuan));
+  return _cekCacheL.get(ck);
+}
+function cekLinearitas0(g, jenjangTujuan, mapelTujuan) {
   const ref = referensiLinearitas(jenjangTujuan, mapelTujuan);
   if (!ref.sert.length && !ref.s1.length) return { status: "tidak-dinilai", dasar: "Mapel belum ditemukan di tabel KMA 737/2026", ref };
   const kode = _kodeSet(g.kodeSertifikasi);
