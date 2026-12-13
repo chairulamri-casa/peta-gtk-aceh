@@ -6927,7 +6927,7 @@ function kunciNamaGuru(n) {
 }
 // Mapel umum/tematik MI yang diampu Guru Kelas (bukan guru mapel). Dipakai agar Guru Kelas MI tidak salah
 // dilabeli jadi guru satu mapel ketika EMIS 4.0 memecah tugas Guru Kelas menjadi banyak baris per mapel.
-const MI_UMUM_RE = /matematika|bahasa indonesia|pancasila|kewarganegaraan|\bppkn\b|\bpkn\b|pengetahuan alam|pengetahuan sosial|\bipas\b|\bipa\b|\bips\b|\bseni\b|budaya|prakarya|sbdp|\bp5\b|projek|proyek|tematik/;
+const MI_UMUM_RE = /matematika|bahasa indonesia|pancasila|kewarganegaraan|\bppkn\b|\bpkn\b|pengetahuan alam|pengetahuan sosial|\bipas\b|\bipa\b|\bips\b|\bseni\b|prakarya|sbdp|\bp5\b|projek|proyek|tematik/;
 function putuskanMapelEmis4(g, baris, settings) {
   const valid = validGuruMapelNames(settings, g.jenjang);
   const adaGuruKelas = baris.some((b) => /guru kelas/i.test(b.subj) || /guru kelas/i.test(b.task));
@@ -6950,6 +6950,7 @@ function MapelJtmEmis4Card({ list, activeYear, settings, masterList }) {
   const [rencana, setRencana] = useState(null);
   const [proses, setProses] = useState(false);
   const [selesai, setSelesai] = useState("");
+  const [isiKosongSaja, setIsiKosongSaja] = useState(true);
   const digit = (x) => String(x || "").replace(/\D/g, "");
   const baca = async (files) => {
     setProses(true); setSelesai("");
@@ -6983,7 +6984,7 @@ function MapelJtmEmis4Card({ list, activeYear, settings, masterList }) {
         e.baris.push({ subj: String(r.subject_name || "").trim(), jtm: Number(String(r.total_jtm).replace(",", ".")) || 0, task: r.task_name || "" });
       });
       // Pass 2: tentukan mapel dominan per guru (aturan khusus MI: Guru Kelas tidak dipecah jadi guru mapel).
-      const kanon = (g, m) => (!m ? "" : m === GURU_KELAS_LABEL ? GURU_KELAS_LABEL : normalizeMapel(m, validGuruMapelNames(settings, g.jenjang)));
+      const kanon = (g, m) => (!m ? "" : /guru kelas/i.test(m) ? GURU_KELAS_LABEL : normalizeMapel(m, validGuruMapelNames(settings, g.jenjang)));
       const cocok = [];
       perGuru.forEach((e) => {
         const g = e.g;
@@ -7015,18 +7016,20 @@ function MapelJtmEmis4Card({ list, activeYear, settings, masterList }) {
   };
   const terapkan = () => {
     const R = rencana;
-    if (!window.confirm(`Terapkan mapel & JTM EMIS 4.0 ke ${R.cocok.length.toLocaleString("id-ID")} guru TA ${activeYear}?\nSaran: unduh Cadangan dulu.`)) return;
+    const nIsi = R.mapelBaruIsi, nUbah = isiKosongSaja ? 0 : R.gantiMapel;
+    if (!window.confirm(`Terapkan ke Data Guru TA ${activeYear}?\n• ${nIsi.toLocaleString("id-ID")} mapel kosong diisi\n• ${nUbah.toLocaleString("id-ID")} mapel lama diganti${isiKosongSaja ? " (mode aman: tidak ada)" : ""}\n\nSaran: unduh Cadangan dulu.`)) return;
     const m = new Map(R.cocok.map((x) => [x.g.id, x]));
     list.setData(list.data.map((g) => {
       const x = m.get(g.id); if (!x) return g;
       const n = { ...g, mapelEmis4: x.mapelEmis || "", jtmEmis4: x.jtm, emis4Pada: R.hariIni };
-      if (x.mapelBaru && (x.berubah || x.kosong)) { if (x.berubah && !g.mapelSebelumEmis4) n.mapelSebelumEmis4 = g.mapel; n.mapel = x.mapelBaru; }
+      if (x.mapelBaru && x.kosong) { n.mapel = x.mapelBaru; }
+      else if (x.mapelBaru && x.berubah && !isiKosongSaja) { if (!g.mapelSebelumEmis4) n.mapelSebelumEmis4 = g.mapel; n.mapel = x.mapelBaru; }
       if (x.jtm > 0) n.jamMengajar = String(x.jtm);
       if (!g.tanggalLahir && /^\d{4}-\d{2}-\d{2}$/.test(x.tgl)) n.tanggalLahir = x.tgl;
       if (x.jk && !g.emisGuruPada) n.jenisKelamin = x.jk;
       return n;
     }));
-    setSelesai(`Mapel & JTM EMIS 4.0 diterapkan ke ${R.cocok.length.toLocaleString("id-ID")} guru (data per ${R.hariIni}). Analisis kebutuhan, beban mengajar, dan linearitas kini memakai mapel & JTM riil 2026/2027. NIK tidak disimpan.`);
+    setSelesai(`Selesai (data per ${R.hariIni}). ${nIsi.toLocaleString("id-ID")} mapel kosong diisi${nUbah ? `, ${nUbah.toLocaleString("id-ID")} mapel lama diganti` : ""}. NIK tidak disimpan.`);
     setRencana(null);
   };
   const R = rencana;
@@ -7055,9 +7058,13 @@ function MapelJtmEmis4Card({ list, activeYear, settings, masterList }) {
             <Kotak l="EMIS 4.0 tak cocok" n={R.tidak.length} c="amber" />
             <Kotak l="Guru PETA tanpa pasangan" n={R.aktifTakCocok.length} c="rose" />
           </div>
+          <label className="text-xs flex items-start gap-1.5 bg-emerald-50 border border-emerald-200 rounded-lg p-2">
+            <input type="checkbox" className="mt-0.5" checked={isiKosongSaja} onChange={(e) => setIsiKosongSaja(e.target.checked)} />
+            <span><strong>Hanya isi mapel yang masih kosong</strong> (mode aman, disarankan). Mengisi {R.mapelBaruIsi.toLocaleString("id-ID")} guru baru tanpa menimpa mapel {R.gantiMapel.toLocaleString("id-ID")} guru lama. Nonaktifkan hanya bila Bapak ingin EMIS 4.0 menimpa semua mapel.</span>
+          </label>
           <div className="flex flex-wrap gap-2">
             <button onClick={unduh} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1"><Icon name="download" size={12} /> Excel pratinjau</button>
-            <button onClick={terapkan} className="px-3 py-1.5 text-xs rounded-lg bg-[#0B4D3E] hover:bg-[#0d5c4a] text-white">Terapkan ke Data Guru</button>
+            <button onClick={terapkan} className="px-3 py-1.5 text-xs rounded-lg bg-[#0B4D3E] hover:bg-[#0d5c4a] text-white">{isiKosongSaja ? `Isi ${R.mapelBaruIsi.toLocaleString("id-ID")} mapel kosong` : "Terapkan semua ke Data Guru"}</button>
             <button onClick={() => setRencana(null)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">Batal</button>
           </div>
           <p className="text-[10px] text-stone-400">Mapel lama disimpan di kolom cadangan (mapelSebelumEmis4) bila berubah. Excel pratinjau tidak memuat NIK.</p>
