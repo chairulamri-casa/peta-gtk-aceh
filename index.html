@@ -4746,6 +4746,7 @@ function DataGuruTab({ list, settings, lockIdentity, masterList, activeYear }) {
 
   return (
     <div className="space-y-4">
+      {!lockIdentity && <SertifikasiEmisImportCard list={list} activeYear={activeYear} />}
       {!lockIdentity && <KepalaMadrasahMapelPanel guruData={list.data} setGuruData={list.setData} settings={settings} />}
       <div className="flex flex-wrap items-center gap-2 justify-between">
         <div className="flex flex-wrap gap-2 items-center flex-1">
@@ -6523,6 +6524,185 @@ function RombelRasioPanel({ yearRombel, activeYear }) {
   );
 }
 
+/* ============================== SERTIFIKASI & IJAZAH DARI EMIS GTK ==============================
+   Melengkapi Data Guru dengan hasil tarikan console EMIS GTK (file CSV guru_aktif_sertif_pend_*.csv):
+   kode & mapel sertifikasi, tahun, NRG, jenjang pendidikan tertinggi, jurusan & PT S-1. Dicocokkan lewat PEG ID. */
+// CSV berpemisah titik koma (hasil skrip console) — kutip ganda didukung; semua nilai tetap teks (kode "028" tidak hilang nol depannya).
+function parseCsvTitikKoma(text) {
+  const t = text.replace(/^\ufeff/, "");
+  const rows = []; let row = [], cell = "", q = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (c === '"') { if (t[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ";") { row.push(cell); cell = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && t[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
+    else cell += c;
+  }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  const head = (rows.shift() || []).map((h) => h.trim());
+  return rows.filter((r) => r.length > 1).map((r) => Object.fromEntries(head.map((h, i) => [h, (r[i] || "").trim()])));
+}
+function SertifikasiEmisImportCard({ list, activeYear }) {
+  const [hasil, setHasil] = useState(null);
+  const [proses, setProses] = useState(false);
+  const baca = async (files) => {
+    setProses(true);
+    try {
+      const map = {};
+      let total = 0;
+      for (const f of files) {
+        const rows = parseCsvTitikKoma(await f.text());
+        rows.forEach((r) => {
+          const peg = String(r.peg || r["PEG ID"] || "").replace(/\D/g, "");
+          if (!peg) return; total++;
+          const lama = map[peg];
+          if (!lama || (Number(r.jmlSert) || 0) + (Number(r.jmlPend) || 0) > (Number(lama.jmlSert) || 0) + (Number(lama.jmlPend) || 0)) map[peg] = r;
+        });
+      }
+      let cocok = 0, berubah = 0, sertBaru = 0;
+      const pegPeta = new Set();
+      const next = list.data.map((g) => {
+        if ((g.tahunAjaran || defaultTahunAjaran()) !== activeYear) return g;
+        const peg = String(g.pegId || "").replace(/\D/g, ""); if (!peg) return g;
+        pegPeta.add(peg);
+        const r = map[peg]; if (!r) return g;
+        cocok++;
+        const n = { ...g,
+          kodeSertifikasi: r.kode || "", bidangSertifikasi: r.mapelSert || "", nrg: r.nrg || g.nrg || "",
+          tahunSertifikasi: (r.tahunSert || "").split("/")[0] || g.tahunSertifikasi || "",
+          pendidikan: r.jenjangTertinggi || g.pendidikan, jurusan: r.jurusanS1 || g.jurusan || "", ptS1: r.ptS1 || g.ptS1 || "",
+          sertifikasi: r.kode ? "Sudah" : g.sertifikasi, emisSertifPada: new Date().toISOString().slice(0, 10) };
+        if (r.kode && g.sertifikasi !== "Sudah") sertBaru++;
+        if (JSON.stringify(n) !== JSON.stringify({ ...g, emisSertifPada: n.emisSertifPada })) berubah++;
+        return n;
+      });
+      list.setData(next);
+      setHasil({ total, unik: Object.keys(map).length, cocok, berubah, sertBaru, tanpaDiPeta: Object.keys(map).filter((p) => !pegPeta.has(p)).length,
+        tanpaDiEmis: [...pegPeta].filter((p) => !map[p]).length });
+    } catch (e) { setHasil({ error: String(e) }); }
+    setProses(false);
+  };
+  return (
+    <Card className="p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="upload" size={16} /> Lengkapi Sertifikasi &amp; Ijazah dari EMIS GTK</h3>
+          <p className="text-xs text-stone-500 mt-0.5 max-w-3xl">Pilih semua file CSV hasil tarikan console (<code>guru_aktif_sertif_pend_*.csv</code>) sekaligus. Data dicocokkan ke Data Guru TA {activeYear} lewat PEG ID dan mengisi kode/mapel sertifikasi, NRG, jenjang pendidikan, serta jurusan S-1 — dasar cek linearitas KMA 737/2026.</p>
+        </div>
+        <label className={`px-3 py-1.5 text-xs rounded-lg ${proses ? "bg-stone-300" : "bg-[#0B4D3E] hover:bg-[#0d5c4a]"} text-white cursor-pointer`}>
+          {proses ? "Memproses…" : "Pilih file CSV"}
+          <input type="file" accept=".csv" multiple className="hidden" disabled={proses} onChange={(e) => { const f = [...e.target.files]; e.target.value = ""; if (f.length) baca(f); }} />
+        </label>
+      </div>
+      {hasil && (hasil.error ? <p className="text-xs text-rose-700 mt-2">Gagal membaca: {hasil.error}</p> : (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 text-xs">
+          <div className="rounded-lg bg-stone-50 border p-2"><p className="text-stone-500">Baris dibaca (unik)</p><p className="font-bold text-base">{hasil.unik.toLocaleString("id-ID")}</p></div>
+          <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2"><p className="text-emerald-700">Cocok ke Data Guru</p><p className="font-bold text-base">{hasil.cocok.toLocaleString("id-ID")}</p></div>
+          <div className="rounded-lg bg-stone-50 border p-2"><p className="text-stone-500">Data guru diperbarui</p><p className="font-bold text-base">{hasil.berubah.toLocaleString("id-ID")}</p><p className="text-[10px] text-stone-400">{hasil.sertBaru} jadi “Sudah” sertifikasi</p></div>
+          <div className="rounded-lg bg-amber-50 border border-amber-200 p-2"><p className="text-amber-700">Belum ada pasangannya</p><p className="text-[11px]">{hasil.tanpaDiPeta.toLocaleString("id-ID")} PEG ID EMIS tidak ada di PETA · {hasil.tanpaDiEmis.toLocaleString("id-ID")} guru PETA belum ada di file</p></div>
+        </div>
+      ))}
+    </Card>
+  );
+}
+
+/* ============================== REKAP LINEARITAS GURU (KMA 737/2026) ============================== */
+function buildRekapLinearitas(yearGuru) {
+  return yearGuru.filter((g) => g.mapel && !isKepalaMadrasahTugas(g.tugas) && ["RA", "MI", "MTs", "MA"].includes(g.jenjang)).map((g) => {
+    const target = g.jenjang === "MI" && (isGuruKelasTugas(g.tugas) || norm(g.mapel) === "guru kelas" || GURU_KELAS_MAPEL_CLUSTER_MI.map(norm).includes(norm(g.mapel))) ? GURU_KELAS_LABEL : g.mapel;
+    const ada = g.kodeSertifikasi || g.bidangSertifikasi || g.jurusan;
+    const r = ada ? cekLinearitas(g, g.jenjang, target) : { status: "tidak-dinilai", dasar: "Belum ada data sertifikasi/ijazah" };
+    return { g, target, status: r.status, dasar: r.dasar, bersertif: !!(g.kodeSertifikasi || g.bidangSertifikasi) };
+  });
+}
+function LinearitasRekapPanel({ yearGuru, activeYear }) {
+  const [buka, setBuka] = useState(false);
+  const [fStatus, setFStatus] = useState("tidak");
+  const [hanyaSertif, setHanyaSertif] = useState(true);
+  const [fKab, setFKab] = useState("");
+  const [q, setQ] = useState("");
+  const [hal, setHal] = useState(0);
+  const rows = useMemo(() => buildRekapLinearitas(yearGuru), [yearGuru]);
+  const dasar = hanyaSertif ? rows.filter((r) => r.bersertif) : rows;
+  const hitung = (st) => dasar.filter((r) => r.status === st).length;
+  const kabList = [...new Set(dasar.map((r) => r.g.kabkota))].sort();
+  const tampil = dasar.filter((r) => (!fStatus || r.status === fStatus) && (!fKab || r.g.kabkota === fKab) &&
+    (!q || [r.g.nama, r.g.madrasah, r.g.mapel, r.g.bidangSertifikasi].some((x) => (x || "").toLowerCase().includes(q.toLowerCase()))));
+  const PER = 25, maxHal = Math.max(0, Math.ceil(tampil.length / PER) - 1), h = Math.min(hal, maxHal);
+  const label = { linear: "Sesuai", tidak: "Tidak sesuai", "tidak-dinilai": "Belum dapat dinilai" };
+  const ekspor = () => exportData(tampil, `Linearitas_KMA737_${(activeYear || "").replace(/\//g, "-")}.xlsx`, ({ g, target, status, dasar }) => ({
+    "Kab/Kota": g.kabkota, Madrasah: g.madrasah, Jenjang: g.jenjang, Nama: g.nama, "NIP/NUPTK": g.nip || "", "PEG ID": g.pegId || "", Status: g.statusKepegawaian || "",
+    "Mapel Diampu (EMIS)": g.mapel, "Dinilai sebagai": target, "Kode Sertifikasi": g.kodeSertifikasi || "", "Mapel Sertifikasi": g.bidangSertifikasi || "",
+    "Jenjang Pendidikan": g.pendidikan || "", "Jurusan S-1": g.jurusan || "", "Hasil (KMA 737/2026)": label[status], Dasar: dasar
+  }));
+  const terisi = yearGuru.filter((g) => g.kodeSertifikasi || g.bidangSertifikasi || g.jurusan).length;
+  return (
+    <Card className="p-4 border-indigo-200">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="book" size={16} /> Linearitas Guru — Sertifikat &amp; Ijazah vs Mapel Diampu (KMA 737/2026)</h3>
+          <p className="text-xs text-stone-500 mt-0.5 max-w-3xl">Membandingkan kode/mapel sertifikasi (Lampiran I–IV) atau jurusan S-1 (Lampiran V) dengan mapel yang diampu di EMIS. Beban kerja yang diakui untuk TPG harus sesuai sertifikat pendidik/ijazah (KMA 736/2026 Bab II angka 22). Kepala madrasah tidak dinilai.</p>
+        </div>
+        <div className="flex gap-2">
+          <button onClick={() => setBuka((b) => !b)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">{buka ? "Sembunyikan" : "Tampilkan daftar"}</button>
+          <button onClick={ekspor} disabled={!tampil.length} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1 disabled:opacity-40"><Icon name="download" size={12} /> Excel</button>
+        </div>
+      </div>
+      {terisi === 0 ? (
+        <p className="mt-3 text-xs p-2.5 rounded-lg bg-sky-50 border border-sky-200 text-sky-800">Data Guru belum memuat sertifikasi/ijazah dari EMIS. Unggah file hasil tarikan console lewat kartu <strong>Lengkapi Sertifikasi &amp; Ijazah dari EMIS GTK</strong> di menu Data Guru.</p>
+      ) : (
+        <>
+          <label className="text-xs flex items-center gap-1.5 mt-3"><input type="checkbox" checked={hanyaSertif} onChange={(e) => { setHanyaSertif(e.target.checked); setHal(0); }} /> Hanya guru bersertifikat (terkait TPG)</label>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-2">
+            <div className="rounded-lg bg-stone-50 border border-stone-200 p-2.5"><p className="text-[10px] uppercase text-stone-500">Dinilai</p><p className="text-lg font-bold text-stone-700">{dasar.length.toLocaleString("id-ID")}</p></div>
+            {[["linear", "emerald"], ["tidak", "rose"], ["tidak-dinilai", "amber"]].map(([st, c]) => (
+              <button key={st} onClick={() => { setFStatus(st); setBuka(true); setHal(0); }} className={`text-left rounded-lg p-2.5 border bg-${c}-50 border-${c}-200 ${fStatus === st ? "ring-2 ring-offset-1 ring-" + c + "-300" : ""}`}>
+                <p className={`text-[10px] uppercase text-${c}-700`}>{label[st]}</p><p className={`text-lg font-bold text-${c}-800`}>{hitung(st).toLocaleString("id-ID")}</p>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {buka && terisi > 0 && (
+        <div className="mt-4 space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <select className={inputCls + " w-44 text-xs"} value={fStatus} onChange={(e) => { setFStatus(e.target.value); setHal(0); }}>
+              <option value="">Semua hasil</option><option value="tidak">Tidak sesuai</option><option value="linear">Sesuai</option><option value="tidak-dinilai">Belum dapat dinilai</option>
+            </select>
+            <select className={inputCls + " w-48 text-xs"} value={fKab} onChange={(e) => { setFKab(e.target.value); setHal(0); }}>
+              <option value="">Semua Kab/Kota</option>{kabList.map((k) => <option key={k} value={k}>{k}</option>)}
+            </select>
+            <input className={inputCls + " w-56 text-xs"} placeholder="Cari nama / madrasah / mapel" value={q} onChange={(e) => { setQ(e.target.value); setHal(0); }} />
+          </div>
+          <div className="overflow-x-auto"><table className="w-full text-xs">
+            <thead className="text-stone-500 bg-stone-50"><tr>
+              <th className="text-left px-2 py-1.5">Nama · Madrasah</th><th className="text-left px-2">Mapel diampu</th><th className="text-left px-2">Sertifikasi</th><th className="text-left px-2">Jurusan S-1</th><th className="text-left px-2">Hasil</th>
+            </tr></thead>
+            <tbody>{tampil.slice(h * PER, h * PER + PER).map(({ g, target, status, dasar }, i) => (
+              <tr key={i} className="border-t border-stone-100 align-top">
+                <td className="px-2 py-1"><span className="font-medium">{g.nama}</span><div className="text-stone-400">{g.madrasah} ({g.jenjang}) · {g.kabkota}</div></td>
+                <td className="px-2">{g.mapel}{target !== g.mapel && <div className="text-stone-400">→ {target}</div>}</td>
+                <td className="px-2">{g.bidangSertifikasi || "-"}{g.kodeSertifikasi && <span className="text-stone-400"> [{g.kodeSertifikasi}]</span>}</td>
+                <td className="px-2 text-stone-500">{g.jurusan || "-"}</td>
+                <td className="px-2"><span className={`font-semibold ${status === "linear" ? "text-emerald-700" : status === "tidak" ? "text-rose-700" : "text-amber-700"}`}>{label[status]}</span><div className="text-[10px] text-stone-400 max-w-xs">{dasar}</div></td>
+              </tr>))}</tbody>
+          </table></div>
+          {tampil.length > PER && (
+            <div className="flex items-center justify-between text-xs text-stone-500">
+              <span>{h * PER + 1}–{Math.min(tampil.length, h * PER + PER)} dari {tampil.length.toLocaleString("id-ID")}</span>
+              <div className="flex gap-1">
+                <button disabled={h === 0} onClick={() => setHal(h - 1)} className="px-2 py-1 rounded border border-stone-300 disabled:opacity-40">Sebelumnya</button>
+                <button disabled={h >= maxHal} onClick={() => setHal(h + 1)} className="px-2 py-1 rounded border border-stone-300 disabled:opacity-40">Berikutnya</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function MapelAnalysisTab({ mapelAnalysis, rombelData, guruData, setGuruData, settings, onUpdateSettings, yearGuru, yearRombel, activeYear }) {
   const [filterKab, setFilterKab] = useState("");
   const [filterJenjang, setFilterJenjang] = useState("");
@@ -6539,6 +6719,7 @@ function MapelAnalysisTab({ mapelAnalysis, rombelData, guruData, setGuruData, se
       <BebanMengajarPanel mapelAnalysis={mapelAnalysis} guruData={guruData} settings={settings} />
       <JabatanBerlebihPanel yearGuru={yearGuru || []} yearRombel={yearRombel || []} settings={settings} activeYear={activeYear} />
       <RombelRasioPanel yearRombel={yearRombel || []} activeYear={activeYear} />
+      <LinearitasRekapPanel yearGuru={yearGuru || []} activeYear={activeYear} />
       <MutasiChecker mapelAnalysis={mapelAnalysis} rombelData={rombelData} settings={settings} />
       <Card className="p-4 flex flex-wrap items-center gap-2">
         <div className="relative">
@@ -6654,7 +6835,7 @@ function cekLinearitas(g, jenjangTujuan, mapelTujuan) {
   const kode = _kodeSet(g.kodeSertifikasi);
   if (kode.length) {
     const hit = ref.sert.find((r) => _kodeSet(r.k).some((k) => kode.includes(k)));
-    return hit ? { status: "linear", dasar: `Sertifikat pendidik kode ${g.kodeSertifikasi} (${hit.b}) sesuai`, ref } : { status: "tidak", dasar: `Sertifikat pendidik kode ${g.kodeSertifikasi} tidak tercantum untuk ${mapelTujuan} di ${jenjangTujuan}`, ref };
+    return hit ? { status: "linear", dasar: `Sertifikat pendidik kode ${g.kodeSertifikasi} (${hit.b}) sesuai${hit.m.some((m) => /fase a|kelas 1 dan 2/i.test(m)) ? " — terbatas kelas 1–2 (Fase A)" : ""}`, ref } : { status: "tidak", dasar: `Sertifikat pendidik kode ${g.kodeSertifikasi} tidak tercantum untuk ${mapelTujuan} di ${jenjangTujuan}`, ref };
   }
   if (g.bidangSertifikasi) {
     const hit = ref.sert.find((r) => mapelCocokL(g.bidangSertifikasi, r.b));
