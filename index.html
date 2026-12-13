@@ -613,50 +613,48 @@ async function supabaseSetSingle(key, value) {
 // PENTING: Supabase (PostgREST) secara default HANYA mengirim maksimal 1000 baris per
 // permintaan, walau datanya jauh lebih banyak — tidak ada error, cuma diam-diam terpotong.
 // Fungsi ini "meminta lanjutannya" berulang (pakai header Range) sampai semua baris terambil.
-async function supabaseFetchAll(table) {
+// Progres muat per tabel (ditampilkan di layar "Memuat data dari server").
+const PROGRES_MUAT = {};
+const _progresListeners = new Set();
+const laporProgres = (table, n, total) => { PROGRES_MUAT[table] = { n, total }; _progresListeners.forEach((f) => f({ ...PROGRES_MUAT })); };
+// tahun: bila diisi, hanya baris tahun ajaran itu (plus baris lama tanpa kolom tahunAjaran) yang diambil —
+// jauh lebih ringan daripada memuat semua tahun sekaligus.
+async function supabaseFetchAll(table, tahun) {
   await ensureFreshToken();
   const pageSize = 1000;
-  // Ambil halaman pertama dulu, sekalian minta jumlah total baris (Prefer: count=exact) supaya
-  // tahu berapa banyak halaman sisanya yang perlu diambil.
-  const firstRes = await fetch(`${SUPABASE_URL}/rest/v1/${table}?select=id,data&order=id`, {
-    headers: { ...authHeaders(), Range: `0-${pageSize - 1}`, Prefer: "count=exact" }
-  });
-  if (!firstRes.ok) throw new Error(`Gagal memuat "${table}" (${firstRes.status})`);
-  const firstRows = await firstRes.json();
-  let allRows = [...firstRows];
-
-  const contentRange = firstRes.headers.get("content-range") || "";
-  const totalMatch = contentRange.match(/\/(\d+)$/); // format header: "0-999/29892"
-  const total = totalMatch ? parseInt(totalMatch[1], 10) : null;
-
-  if (total && total > firstRows.length) {
-    // Jumlah total sudah diketahui dari halaman pertama — ambil SEMUA sisa halaman
-    // SEKALIGUS secara paralel (bukan satu-satu berurutan), jauh lebih cepat untuk tabel besar.
-    const permintaan = [];
-    for (let from = pageSize; from < total; from += pageSize) {
-      permintaan.push(
-        fetch(`${SUPABASE_URL}/rest/v1/${table}?select=id,data&order=id`, {
-          headers: { ...authHeaders(), Range: `${from}-${from + pageSize - 1}` }
-        }).then(async (res) => {
-          if (!res.ok) throw new Error(`Gagal memuat "${table}" (${res.status})`);
-          return res.json();
-        })
-      );
+  const filter = tahun ? `&or=(data->>tahunAjaran.eq.${encodeURIComponent(tahun)},data->>tahunAjaran.is.null)` : "";
+  const url = `${SUPABASE_URL}/rest/v1/${table}?select=id,data&order=id${filter}`;
+  const ambilHalaman = async (from, withCount) => {
+    for (let coba = 1; coba <= 4; coba++) {
+      try {
+        const res = await fetch(url, { headers: { ...authHeaders(), Range: `${from}-${from + pageSize - 1}`, ...(withCount ? { Prefer: "count=exact" } : {}) } });
+        if (res.ok) return { rows: await res.json(), res };
+        if (coba === 4) throw new Error(`Gagal memuat "${table}" (${res.status})`);
+      } catch (e) { if (coba === 4) throw e; }
+      await new Promise((r) => setTimeout(r, coba * 1500));
     }
-    const hasil = await Promise.all(permintaan);
+  };
+  const first = await ambilHalaman(0, true);
+  let allRows = [...first.rows];
+  const contentRange = first.res.headers.get("content-range") || "";
+  const totalMatch = contentRange.match(/\/(\d+)$/);
+  const total = totalMatch ? parseInt(totalMatch[1], 10) : null;
+  laporProgres(table, allRows.length, total || allRows.length);
+  if (total && total > first.rows.length) {
+    // Sisa halaman diambil paralel tapi DIBATASI 4 sekaligus (dulu semua sekaligus → server gratis kewalahan)
+    const froms = []; for (let f = pageSize; f < total; f += pageSize) froms.push(f);
+    const hasil = new Array(froms.length);
+    let idx = 0, selesai = first.rows.length;
+    const pekerja = async () => { while (idx < froms.length) { const k = idx++; const h = await ambilHalaman(froms[k]); hasil[k] = h.rows; selesai += h.rows.length; laporProgres(table, selesai, total); } };
+    await Promise.all(Array.from({ length: Math.min(4, froms.length) }, pekerja));
     hasil.forEach((rows) => { allRows = allRows.concat(rows); });
-  } else if (!total && firstRows.length === pageSize) {
-    // Cadangan kalau server tidak mengembalikan info jumlah total (jarang terjadi) — tetap
-    // jalan seperti sebelumnya (satu-satu berurutan), supaya tidak pernah gagal total.
+  } else if (!total && first.rows.length === pageSize) {
     let from = pageSize;
     while (true) {
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}?select=id,data&order=id`, {
-        headers: { ...authHeaders(), Range: `${from}-${from + pageSize - 1}` }
-      });
-      if (!res.ok) throw new Error(`Gagal memuat "${table}" (${res.status})`);
-      const rows = await res.json();
-      allRows = allRows.concat(rows);
-      if (rows.length < pageSize) break;
+      const h = await ambilHalaman(from);
+      allRows = allRows.concat(h.rows);
+      laporProgres(table, allRows.length, allRows.length);
+      if (h.rows.length < pageSize) break;
       from += pageSize;
     }
   }
@@ -721,7 +719,7 @@ function migrateSettings(loaded) {
 // Menggantikan useLocalList — setiap record punya barisnya sendiri di Supabase. setData(array)
 // membandingkan dengan data sebelumnya, lalu HANYA mengirim record yang benar-benar berubah/baru
 // (upsert) dan yang dihapus (delete) — bukan menulis ulang seluruh daftar setiap kali.
-function useSupabaseTable(table, enabled = true) {
+function useSupabaseTable(table, enabled = true, tahun = undefined) {
   const [data, setDataState] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -731,11 +729,13 @@ function useSupabaseTable(table, enabled = true) {
   useEffect(() => {
     let mounted = true;
     // Tabel khusus Kanwil (mis. "akg") tidak dimuat sama sekali kalau yang login bukan Kanwil.
+    // tahun === null → tahun ajaran belum diketahui (pengaturan belum dimuat): tunggu, tetap "memuat".
+    if (tahun === null) { setLoading(true); return () => { mounted = false; }; }
     if (!enabled) { setDataState([]); prevRef.current = []; setError(null); setLoading(false); return () => { mounted = false; }; }
     setLoading(true);
     (async () => {
       try {
-        const records = await supabaseFetchAll(table);
+        const records = await supabaseFetchAll(table, tahun || null);
         if (mounted) { setDataState(records); prevRef.current = records; setError(null); }
       } catch (e) {
         console.error("Gagal memuat dari Supabase:", table, e);
@@ -745,7 +745,7 @@ function useSupabaseTable(table, enabled = true) {
       }
     })();
     return () => { mounted = false; };
-  }, [table, retryTick, enabled]);
+  }, [table, retryTick, enabled, tahun]);
   const refetch = useCallback(() => setRetryTick((t) => t + 1), []);
 
   // Setiap record yang KONTENnya benar-benar berubah (bukan cuma stempel lama) otomatis dibubuhi
@@ -2526,15 +2526,6 @@ function App() {
       return stored && stored.role === "madrasah" ? "rombel" : "dashboard";
     } catch { return "dashboard"; }
   });
-  const guruList = useSupabaseTable("guru");
-  const rombelList = useSupabaseTable("rombel");
-  const profilList = useSupabaseTable("profil_madrasah");
-  const masterList = useSupabaseTable("master_madrasah");
-  const isianList = useSupabaseTable("isian_guru");
-  const tendikList = useSupabaseTable("tendik");
-  const pilihanList = useSupabaseTable("pilihan_mapel");
-  const pengawasList = useSupabaseTable("pengawas");
-  const siswaInklusiList = useSupabaseTable("siswa_inklusi");
 
   const [settings, setSettingsState] = useState(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -2563,6 +2554,19 @@ function App() {
   const [viewYear, setViewYear] = useState(null);
   useEffect(() => { if (!viewYear && settingsLoaded) setViewYear(settings.tahunAjaranAktif); }, [settingsLoaded]);
   const activeYear = viewYear || settings.tahunAjaranAktif;
+  // Tabel besar (guru, rombel, isian, tendik) hanya dimuat untuk tahun ajaran yang sedang dibuka.
+  const tahunMuat = settingsLoaded ? activeYear : null;
+  const guruList = useSupabaseTable("guru", true, tahunMuat);
+  const rombelList = useSupabaseTable("rombel", true, tahunMuat);
+  const profilList = useSupabaseTable("profil_madrasah");
+  const masterList = useSupabaseTable("master_madrasah");
+  const isianList = useSupabaseTable("isian_guru", true, tahunMuat);
+  const tendikList = useSupabaseTable("tendik", true, tahunMuat);
+  const pilihanList = useSupabaseTable("pilihan_mapel");
+  const pengawasList = useSupabaseTable("pengawas");
+  const siswaInklusiList = useSupabaseTable("siswa_inklusi");
+  const [progresMuat, setProgresMuat] = useState({});
+  useEffect(() => { _progresListeners.add(setProgresMuat); return () => _progresListeners.delete(setProgresMuat); }, []);
 
   // Identitas "siapa saya" — murni per-perangkat (browser ini saja), disimpan di localStorage,
   // BUKAN di Supabase, karena ini bukan data bersama, cuma preferensi tampilan perangkat ini.
@@ -2720,6 +2724,12 @@ function App() {
         <div className="text-center">
           <Icon name="loader" size={28} className="animate-spin text-[#0B4D3E] mx-auto mb-3" />
           <p className="text-sm text-stone-500">Memuat data dari server...</p>
+          {settingsLoaded && <p className="text-xs text-stone-400 mt-1">Tahun ajaran {activeYear}</p>}
+          <div className="mt-3 text-xs text-stone-500 space-y-0.5">
+            {Object.entries(progresMuat).filter(([, v]) => v.total > 1000).map(([t, v]) => (
+              <p key={t}>{({ guru: "Guru", rombel: "Rombel", isian_guru: "Isian", tendik: "Tendik", master_madrasah: "Master Madrasah" })[t] || t}: {v.n.toLocaleString("id-ID")} / {v.total.toLocaleString("id-ID")}</p>
+            ))}
+          </div>
         </div>
       </div>
     );
@@ -9773,7 +9783,7 @@ function BackupRestoreCard({ guruList, rombelList, isianList, masterList, profil
   return (
     <Card className="p-5 border-amber-200">
       <h3 className="font-semibold mb-1 flex items-center gap-2 font-display"><Icon name="download" size={16} /> Cadangan &amp; Pemulihan Data</h3>
-      <p className="text-xs text-stone-500 mb-4">Data tersimpan online di Supabase — bisa diakses dari perangkat mana pun. Tetap disarankan unduh cadangan secara berkala sebagai arsip/jaga-jaga.</p>
+      <p className="text-xs text-stone-500 mb-4">Data tersimpan online di Supabase — bisa diakses dari perangkat mana pun. Tetap disarankan unduh cadangan secara berkala sebagai arsip/jaga-jaga. <strong>Data Guru, Rombel, Isian, dan Tendik yang tercadang hanya untuk tahun ajaran yang sedang dibuka</strong> — ganti tahun ajaran di header untuk mencadangkan tahun lain.</p>
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <button onClick={downloadBackup} className="px-4 py-2 text-sm rounded-lg bg-[#0B4D3E] text-white hover:bg-[#0d5c4a] flex items-center gap-1.5"><Icon name="download" size={14} /> Unduh Cadangan (JSON — untuk Pulihkan)</button>
         <button onClick={downloadBackupExcel} className="px-4 py-2 text-sm rounded-lg border border-stone-300 hover:bg-stone-50 flex items-center gap-1.5"><Icon name="download" size={14} /> Unduh Cadangan (Excel — untuk dibaca manual)</button>
