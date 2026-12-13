@@ -6925,6 +6925,27 @@ function kunciNamaGuru(n) {
   for (let i = 0; i < 4; i++) s = s.replace(_gelarL, "");
   return s.toUpperCase().replace(/[^A-Z ]/g, " ").replace(/\s+/g, " ").trim();
 }
+// Mapel umum/tematik MI yang diampu Guru Kelas (bukan guru mapel). Dipakai agar Guru Kelas MI tidak salah
+// dilabeli jadi guru satu mapel ketika EMIS 4.0 memecah tugas Guru Kelas menjadi banyak baris per mapel.
+const MI_UMUM_RE = /matematika|bahasa indonesia|pancasila|kewarganegaraan|\bppkn\b|\bpkn\b|pengetahuan alam|pengetahuan sosial|\bipas\b|\bipa\b|\bips\b|\bseni\b|budaya|prakarya|sbdp|\bp5\b|projek|proyek|tematik/;
+function putuskanMapelEmis4(g, baris, settings) {
+  const valid = validGuruMapelNames(settings, g.jenjang);
+  const adaGuruKelas = baris.some((b) => /guru kelas/i.test(b.subj) || /guru kelas/i.test(b.task));
+  if (g.jenjang === "RA") return GURU_KELAS_LABEL;
+  if (g.jenjang === "MI") {
+    if (adaGuruKelas) return GURU_KELAS_LABEL;
+    if (baris.some((b) => MI_UMUM_RE.test(norm(b.subj)))) return GURU_KELAS_LABEL;
+  }
+  const agg = {};
+  baris.forEach((b) => {
+    if (!b.subj || /guru kelas/i.test(b.subj)) return;
+    const m = normalizeMapel(b.subj, valid); if (!m) return;
+    const a = agg[m] || (agg[m] = { jtm: 0, n: 0 }); a.jtm += b.jtm; a.n++;
+  });
+  const urut = Object.entries(agg).sort((a, b) => (b[1].jtm - a[1].jtm) || (b[1].n - a[1].n));
+  if (urut.length) return urut[0][0];
+  return g.jenjang === "MI" ? GURU_KELAS_LABEL : "";
+}
 function MapelJtmEmis4Card({ list, activeYear, settings, masterList }) {
   const [rencana, setRencana] = useState(null);
   const [proses, setProses] = useState(false);
@@ -6945,7 +6966,8 @@ function MapelJtmEmis4Card({ list, activeYear, settings, masterList }) {
         if (digit(g.nsm)) taruh(byNamaNsm, kn + "|" + digit(g.nsm), g);
         if (g.tanggalLahir) taruh(byNamaTgl, kn + "|" + String(g.tanggalLahir).slice(0, 10), g);
       });
-      const dipakai = new Set(), cocok = [], tidak = [], jalur = { NIP: 0, NIK: 0, "Nama+madrasah": 0, "Nama+tgl lahir": 0 };
+      // Pass 1: cocokkan tiap baris ke guru, kumpulkan SEMUA baris mapel per guru (bukan baris pertama saja).
+      const perGuru = new Map(), tidak = [], jalur = { NIP: 0, NIK: 0, "Nama+madrasah": 0, "Nama+tgl lahir": 0 };
       rows.forEach((r) => {
         const nip = digit(r.nip), nik = digit(r.nik), kn = kunciNamaGuru(r.full_name);
         const nsm = digit(r.nsm) || nsmDariNpsn[digit(r.npsn)] || "";
@@ -6955,17 +6977,27 @@ function MapelJtmEmis4Card({ list, activeYear, settings, masterList }) {
         else if (nik.length === 16 && byNip[nik]) { g = byNip[nik]; j = "NIK"; }
         else if (kn && nsm && byNamaNsm[kn + "|" + nsm] && !ganda.has(kn + "|" + nsm)) { g = byNamaNsm[kn + "|" + nsm]; j = "Nama+madrasah"; }
         else if (kn && tgl && byNamaTgl[kn + "|" + tgl] && !ganda.has(kn + "|" + tgl)) { g = byNamaTgl[kn + "|" + tgl]; j = "Nama+tgl lahir"; }
-        if (!g || dipakai.has(g.id)) { tidak.push(r); return; }
-        dipakai.add(g.id); jalur[j]++;
-        const subj = String(r.subject_name || "").trim();
-        const gk = g.jenjang === "MI" && (/guru kelas/i.test(subj) || /guru kelas/i.test(r.task_name || ""));
-        const mapelBaru = gk ? GURU_KELAS_LABEL : (subj ? normalizeMapel(subj, validGuruMapelNames(settings, g.jenjang)) : "");
-        cocok.push({ g, r, j, mapelBaru, jtm: Number(String(r.total_jtm).replace(",", ".")) || 0, tgl, jk: /^p/i.test(r.gender_name || "") ? "P" : /^l/i.test(r.gender_name || "") ? "L" : "" });
+        if (!g) { tidak.push(r); return; }
+        let e = perGuru.get(g.id);
+        if (!e) { e = { g, j, baris: [], tgl, jk: /^p/i.test(r.gender_name || "") ? "P" : /^l/i.test(r.gender_name || "") ? "L" : "" }; perGuru.set(g.id, e); jalur[j]++; }
+        e.baris.push({ subj: String(r.subject_name || "").trim(), jtm: Number(String(r.total_jtm).replace(",", ".")) || 0, task: r.task_name || "" });
       });
-      const aktifTakCocok = guru.filter((g) => g.statusAktif !== "Non-Aktif" && !dipakai.has(g.id));
+      // Pass 2: tentukan mapel dominan per guru (aturan khusus MI: Guru Kelas tidak dipecah jadi guru mapel).
+      const kanon = (g, m) => (!m ? "" : m === GURU_KELAS_LABEL ? GURU_KELAS_LABEL : normalizeMapel(m, validGuruMapelNames(settings, g.jenjang)));
+      const cocok = [];
+      perGuru.forEach((e) => {
+        const g = e.g;
+        const mapelBaru = putuskanMapelEmis4(g, e.baris, settings);
+        const mapelEmis = [...new Set(e.baris.map((b) => b.subj).filter(Boolean))].join(", ");
+        const jtm = e.baris.reduce((a, b) => a + b.jtm, 0);
+        const kosong = !g.mapel;
+        const berubah = !!mapelBaru && !kosong && norm(mapelBaru) !== norm(kanon(g, g.mapel));
+        cocok.push({ g, j: e.j, baris: e.baris, mapelBaru, mapelEmis, jtm, tgl: e.tgl, jk: e.jk, berubah, kosong });
+      });
+      const aktifTakCocok = guru.filter((g) => g.statusAktif !== "Non-Aktif" && !perGuru.has(g.id));
       setRencana({ total: rows.length, cocok, tidak, jalur, aktifTakCocok, hariIni: ymdLokal(new Date()),
-        gantiMapel: cocok.filter((x) => x.mapelBaru && norm(x.mapelBaru) !== norm(x.g.mapel)).length,
-        mapelBaruIsi: cocok.filter((x) => x.mapelBaru && !x.g.mapel).length, adaJtm: cocok.filter((x) => x.jtm > 0).length });
+        gantiMapel: cocok.filter((x) => x.berubah).length,
+        mapelBaruIsi: cocok.filter((x) => x.mapelBaru && x.kosong).length, adaJtm: cocok.filter((x) => x.jtm > 0).length });
     } catch (err) { setRencana({ error: String(err) }); }
     setProses(false);
   };
@@ -6975,7 +7007,8 @@ function MapelJtmEmis4Card({ list, activeYear, settings, masterList }) {
     tambah("Ringkasan", [{ Uraian: "Baris guru dari EMIS 4.0", Jumlah: R.total }, { Uraian: "Cocok ke Data Guru", Jumlah: R.cocok.length },
       ...Object.entries(R.jalur).map(([k, v]) => ({ Uraian: `  — lewat ${k}`, Jumlah: v })), { Uraian: "Mapel berubah", Jumlah: R.gantiMapel }, { Uraian: "Mapel terisi (sebelumnya kosong)", Jumlah: R.mapelBaruIsi },
       { Uraian: "Ada JTM", Jumlah: R.adaJtm }, { Uraian: "EMIS 4.0 tidak cocok", Jumlah: R.tidak.length }, { Uraian: "Guru aktif PETA tanpa pasangan", Jumlah: R.aktifTakCocok.length }, { Uraian: "Tanggal", Jumlah: R.hariIni }]);
-    tambah("Mapel Berubah", R.cocok.filter((x) => x.mapelBaru && norm(x.mapelBaru) !== norm(x.g.mapel)).map((x, i) => ({ No: i + 1, "Kab/Kota": x.g.kabkota, Madrasah: x.g.madrasah, Nama: x.g.nama, "PEG ID": x.g.pegId || "", "Mapel Lama (PETA)": x.g.mapel || "-", "Mapel EMIS 4.0": x.r.subject_name, "Mapel Baru (PETA)": x.mapelBaru, JTM: x.jtm, "Dicocokkan lewat": x.j })));
+    tambah("Mapel Berubah", R.cocok.filter((x) => x.berubah).map((x, i) => ({ No: i + 1, "Kab/Kota": x.g.kabkota, Madrasah: x.g.madrasah, Jenjang: x.g.jenjang, Nama: x.g.nama, "PEG ID": x.g.pegId || "", "Mapel Lama (PETA)": x.g.mapel || "-", "Mapel di EMIS 4.0": x.mapelEmis, "Mapel Baru (PETA)": x.mapelBaru, "Dicocokkan lewat": x.j })));
+    tambah("Mapel Terisi (baru)", R.cocok.filter((x) => x.mapelBaru && x.kosong).map((x, i) => ({ No: i + 1, "Kab/Kota": x.g.kabkota, Madrasah: x.g.madrasah, Jenjang: x.g.jenjang, Nama: x.g.nama, "PEG ID": x.g.pegId || "", "Mapel di EMIS 4.0": x.mapelEmis, "Mapel Baru (PETA)": x.mapelBaru, "Dicocokkan lewat": x.j })));
     tambah("EMIS4 Tidak Cocok", R.tidak.map((r, i) => ({ No: i + 1, Madrasah: r.madrasah || r.institution_base_name, NSM: r.nsm, Nama: [r.front_title, r.full_name, r.back_title].filter(Boolean).join(" "), NIP: digit(r.nip).length === 18 ? digit(r.nip) : "", Status: r.status_name, Mapel: r.subject_name, JTM: r.total_jtm })));
     tambah("PETA Tanpa Pasangan", R.aktifTakCocok.map((g, i) => ({ No: i + 1, "Kab/Kota": g.kabkota, Madrasah: g.madrasah, Nama: g.nama, "PEG ID": g.pegId || "", "NIP/NUPTK": g.nip || "", Mapel: g.mapel || "" })));
     XLSX.writeFile(wb, `Mapel_JTM_EMIS4_${R.hariIni}.xlsx`);
@@ -6986,8 +7019,8 @@ function MapelJtmEmis4Card({ list, activeYear, settings, masterList }) {
     const m = new Map(R.cocok.map((x) => [x.g.id, x]));
     list.setData(list.data.map((g) => {
       const x = m.get(g.id); if (!x) return g;
-      const n = { ...g, mapelEmis4: x.r.subject_name || "", jtmEmis4: x.jtm, emis4Pada: R.hariIni };
-      if (x.mapelBaru) { if (g.mapel && norm(g.mapel) !== norm(x.mapelBaru) && !g.mapelSebelumEmis4) n.mapelSebelumEmis4 = g.mapel; n.mapel = x.mapelBaru; }
+      const n = { ...g, mapelEmis4: x.mapelEmis || "", jtmEmis4: x.jtm, emis4Pada: R.hariIni };
+      if (x.mapelBaru && (x.berubah || x.kosong)) { if (x.berubah && !g.mapelSebelumEmis4) n.mapelSebelumEmis4 = g.mapel; n.mapel = x.mapelBaru; }
       if (x.jtm > 0) n.jamMengajar = String(x.jtm);
       if (!g.tanggalLahir && /^\d{4}-\d{2}-\d{2}$/.test(x.tgl)) n.tanggalLahir = x.tgl;
       if (x.jk && !g.emisGuruPada) n.jenisKelamin = x.jk;
@@ -7013,10 +7046,11 @@ function MapelJtmEmis4Card({ list, activeYear, settings, masterList }) {
       {selesai && <p className="mt-3 text-xs p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">{selesai}</p>}
       {R && (R.error ? <p className="text-xs text-rose-700 mt-2">Gagal membaca: {R.error}</p> : (
         <div className="mt-3 space-y-3">
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-            <Kotak l="Guru dari EMIS 4.0" n={R.total} c="stone" />
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+            <Kotak l="Baris dari EMIS 4.0" n={R.total} c="stone" />
             <Kotak l="Cocok ke PETA" n={R.cocok.length} c="emerald" s={Object.entries(R.jalur).filter(([, v]) => v).map(([k, v]) => `${k} ${v.toLocaleString("id-ID")}`).join(" · ")} />
-            <Kotak l="Mapel berubah" n={R.gantiMapel} c="sky" s={`${R.mapelBaruIsi.toLocaleString("id-ID")} sebelumnya kosong`} />
+            <Kotak l="Mapel berubah" n={R.gantiMapel} c="sky" s="mapel lama diganti" />
+            <Kotak l="Mapel terisi (baru)" n={R.mapelBaruIsi} c="teal" s="sebelumnya kosong" />
             <Kotak l="Ada JTM" n={R.adaJtm} c="indigo" />
             <Kotak l="EMIS 4.0 tak cocok" n={R.tidak.length} c="amber" />
             <Kotak l="Guru PETA tanpa pasangan" n={R.aktifTakCocok.length} c="rose" />
