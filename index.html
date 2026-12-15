@@ -4836,6 +4836,7 @@ function DataGuruTab({ list, settings, lockIdentity, masterList, activeYear }) {
       {!lockIdentity && <SegarkanGuruEmisCard list={list} activeYear={activeYear} masterList={masterList} />}
       {!lockIdentity && <MapelJtmEmis4Card list={list} activeYear={activeYear} settings={settings} masterList={masterList} />}
       {!lockIdentity && <SertifikasiEmisImportCard list={list} activeYear={activeYear} />}
+      {!lockIdentity && <CakupanSertifikasiCard list={list} activeYear={activeYear} />}
       <div className="flex flex-wrap items-center gap-2 justify-between">
         <div className="flex flex-wrap gap-2 items-center flex-1">
           <div className="relative">
@@ -7563,6 +7564,68 @@ function BackupReminderBanner({ onGoto }) {
 /* ============================== PUSAT KUALITAS DATA ==============================
    Satu halaman kontrol: semua pendeteksi anomali dikumpulkan di sini supaya tab lain
    (Data Guru, Kebutuhan per Mapel, Master) tidak penuh. Scorecard di atas, panel aksi di bawah. */
+/* ============================== CAKUPAN SERTIFIKASI GURU ==============================
+   Analisis guru bersertifikat vs belum, per kab & per mapel — dasar perencanaan PPG. */
+function CakupanSertifikasiCard({ list, activeYear }) {
+  const [buka, setBuka] = useState(false);
+  const [lihat, setLihat] = useState("kab");
+  const d = useMemo(() => {
+    const aktif = (list.data || []).filter((g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear && g.statusAktif !== "Non-Aktif");
+    const bs = (g) => !!(g.kodeSertifikasi || g.bidangSertifikasi);
+    const sudah = aktif.filter(bs).length;
+    const belumList = aktif.filter((g) => !bs(g));
+    const kabMap = {};
+    aktif.forEach((g) => { const k = kanonKab(g.kabkota); const x = (kabMap[k] = kabMap[k] || { kab: k, total: 0, sudah: 0 }); x.total++; if (bs(g)) x.sudah++; });
+    const perKab = Object.values(kabMap).map((x) => ({ ...x, belum: x.total - x.sudah, pct: x.total ? x.sudah / x.total : 0 })).sort((a, b) => b.belum - a.belum);
+    const mapMap = {};
+    belumList.forEach((g) => { const m = String(g.mapel || "").trim() || "(tanpa mapel)"; mapMap[m] = (mapMap[m] || 0) + 1; });
+    const perMapel = Object.entries(mapMap).map(([mapel, belum]) => ({ mapel, belum })).sort((a, b) => b.belum - a.belum);
+    return { total: aktif.length, sudah, belum: aktif.length - sudah, belumList, perKab, perMapel };
+  }, [list.data, activeYear]);
+  if (!d.total) return null;
+  const pctSudah = Math.round((d.sudah / d.total) * 100);
+  const eksporBelum = () => exportData(d.belumList, `Guru_Belum_Bersertifikat_${(activeYear || "").replace(/\//g, "-")}.xlsx`, (g) => ({ "Kab/Kota": kanonKab(g.kabkota), Madrasah: g.madrasah, NSM: g.nsm || "", Nama: g.nama, "NIP/NUPTK": g.nip || "", "PEG ID": g.pegId || "", "Status Kepegawaian": g.statusKepegawaian || "", Mapel: g.mapel || "", Jenjang: g.jenjang || "", "Tanggal Lahir": g.tanggalLahir || "", TMT: g.tmt || "" }));
+  const eksporMapel = () => exportData(d.perMapel, `Belum_Bersertifikat_per_Mapel_${(activeYear || "").replace(/\//g, "-")}.xlsx`, (r) => ({ "Bidang Studi (mapel diampu)": r.mapel, "Guru Belum Bersertifikat": r.belum }));
+  return (
+    <Card className="p-4 border-emerald-200">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="chart" size={16} /> Cakupan Sertifikasi Guru — TA {activeYear}</h3>
+          <p className="text-xs text-stone-500 mt-0.5">Dari <strong>{fmtNum(d.total)}</strong> guru aktif: <strong className="text-emerald-700">{fmtNum(d.sudah)}</strong> bersertifikat ({pctSudah}%) · <strong className="text-rose-700">{fmtNum(d.belum)}</strong> belum bersertifikat ({100 - pctSudah}%). Dasar perencanaan PPG.</p>
+        </div>
+        <div className="flex gap-2 flex-wrap">
+          <button onClick={() => setBuka((b) => !b)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">{buka ? "Sembunyikan" : "Tampilkan rincian"}</button>
+          <button onClick={eksporBelum} className="px-3 py-1.5 text-xs rounded-lg bg-[#0B4D3E] text-white hover:bg-[#0d5c4a] flex items-center gap-1"><Icon name="download" size={12} /> Daftar belum bersertifikat</button>
+        </div>
+      </div>
+      {buka && (
+        <div className="mt-3">
+          <div className="flex items-center gap-1 border-b mb-2">
+            {[["kab", "Per Kab/Kota"], ["mapel", "Per Mapel (prioritas PPG)"]].map(([v, l]) => (
+              <button key={v} onClick={() => setLihat(v)} className={`px-3 py-1.5 text-xs ${lihat === v ? "border-b-2 border-emerald-600 font-medium text-emerald-700" : "text-stone-500"}`}>{l}</button>
+            ))}
+          </div>
+          {lihat === "kab" ? (
+            <div className="overflow-x-auto max-h-96 overflow-y-auto">
+              <table className="w-full text-xs"><thead className="bg-stone-50 sticky top-0"><tr className="text-left text-stone-500"><th className="p-1.5">Kab/Kota</th><th className="p-1.5 text-right">Guru</th><th className="p-1.5 text-right">Bersertifikat</th><th className="p-1.5 text-right">Belum</th><th className="p-1.5 text-right">% Sertif</th></tr></thead>
+              <tbody>{d.perKab.map((r) => (<tr key={r.kab} className="border-t"><td className="p-1.5 font-medium">{r.kab}</td><td className="p-1.5 text-right">{fmtNum(r.total)}</td><td className="p-1.5 text-right text-emerald-700">{fmtNum(r.sudah)}</td><td className="p-1.5 text-right text-rose-700">{fmtNum(r.belum)}</td><td className="p-1.5 text-right">{Math.round(r.pct * 100)}%</td></tr>))}</tbody></table>
+            </div>
+          ) : (
+            <div>
+              <button onClick={eksporMapel} className="px-2.5 py-1 text-xs rounded border border-stone-300 hover:bg-stone-50 mb-2">Unduh Excel (per mapel)</button>
+              <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                <table className="w-full text-xs"><thead className="bg-stone-50 sticky top-0"><tr className="text-left text-stone-500"><th className="p-1.5">Bidang Studi (mapel diampu)</th><th className="p-1.5 text-right">Guru Belum Bersertifikat</th></tr></thead>
+                <tbody>{d.perMapel.map((r) => (<tr key={r.mapel} className="border-t"><td className="p-1.5">{r.mapel}</td><td className="p-1.5 text-right text-rose-700">{fmtNum(r.belum)}</td></tr>))}</tbody></table>
+              </div>
+              <p className="text-[10px] text-stone-400 mt-1">Mapel dengan guru belum bersertifikat terbanyak = prioritas usulan PPG. "Bidang studi" di sini = mapel yang diampu di PETA, bukan kode sertifikasi.</p>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function KualitasDataTab({ guruList, yearGuru, yearRombel, masterList, settings, activeYear, onGoto, rombelList, tendikList, pengawasList }) {
   const guruData = guruList.data;
   const ringkas = useMemo(() => {
@@ -7930,6 +7993,7 @@ function StatusNrgPanel({ guruData, activeYear }) {
   const [q, setQ] = useState("");
   const [hal, setHal] = useState(0);
   const [pesan, setPesan] = useState("");
+  const [ikutTC, setIkutTC] = useState(false);
   const rows = useMemo(() => guruData
     .filter((g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear && g.statusAktif !== "Non-Aktif" && g.emisSertifPada && (g.kodeSertifikasi || g.bidangSertifikasi))
     .map((g) => ({ g, ...statusNrgGuru(g) })), [guruData, activeYear]);
@@ -7947,7 +8011,7 @@ function StatusNrgPanel({ guruData, activeYear }) {
     "Kode Sertifikasi": r.g.kodeSertifikasi || "", "Bidang Studi Sertifikasi": r.g.bidangSertifikasi || "", "Tahun Sertifikasi": r.g.tahunSertifikasi || "",
     NRG: r.status === "ada" ? r.nrg : (r.nrg || "Belum ada NRG"), "Tahun Terbit NRG": r.tahunTerbit, "Kode di NRG": r.kodeNrg,
     Keterangan: LBL[kat(r)], "Data EMIS per": r.g.emisSertifPada || "" }));
-  const pegBelum = rows.filter((r) => r.status === "belum" && (!fKab || r.g.kabkota === fKab)).map((r) => String(r.g.pegId || "").replace(/\D/g, "")).filter(Boolean);
+  const pegBelum = rows.filter((r) => (r.status === "belum" || (ikutTC && r.status === "ada" && !r.kodeCocok)) && (!fKab || r.g.kabkota === fKab)).map((r) => String(r.g.pegId || "").replace(/\D/g, "")).filter(Boolean);
   const skrip = () => SKRIP_SERTIF_EMIS.replace("const PEG_MANUAL = [];", `const PEG_MANUAL = ${JSON.stringify(pegBelum)};`);
   const unduhSkrip = () => {
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([skrip()], { type: "text/javascript" }));
@@ -7976,7 +8040,8 @@ function StatusNrgPanel({ guruData, activeYear }) {
       </div>
       <div className="mt-3 p-3 rounded-lg bg-sky-50 border border-sky-200 text-xs">
         <p className="font-semibold text-sky-900">Perbarui NRG tanpa menarik ulang semua guru</p>
-        <p className="text-sky-800 mt-0.5">Skrip berisi {pegBelum.length.toLocaleString("id-ID")} PEG ID guru “Belum ada NRG”{fKab ? ` di ${fKab}` : " se-Aceh"} (ikut filter kab/kota). Tempel di Console EMIS GTK (login Admin Kanwil), tunggu “SELESAI ✔”, lalu unggah file <code>pembaruan_sertif_nrg_*.csv</code> di kartu <strong>Lengkapi Sertifikasi &amp; Ijazah dari EMIS GTK</strong>. Skrip hanya membaca.</p>
+        <p className="text-sky-800 mt-0.5">Skrip berisi {pegBelum.length.toLocaleString("id-ID")} PEG ID guru yang perlu diperbarui NRG-nya ({ikutTC ? "Belum ada NRG + kode tidak cocok" : "Belum ada NRG"}){fKab ? ` di ${fKab}` : " se-Aceh"} (ikut filter kab/kota). Tempel di Console EMIS GTK (login Admin Kanwil), tunggu “SELESAI ✔”, lalu unggah file <code>pembaruan_sertif_nrg_*.csv</code> di kartu <strong>Lengkapi Sertifikasi &amp; Ijazah dari EMIS GTK</strong>. Skrip hanya membaca.</p>
+        <label className="flex items-center gap-1.5 text-sky-900 mt-2 cursor-pointer w-fit"><input type="checkbox" checked={ikutTC} onChange={(e) => setIkutTC(e.target.checked)} /> Ikutkan juga guru “kode NRG ≠ sertifikasi” ({hitung("tidakcocok").toLocaleString("id-ID")}) — pull ulang untuk memverifikasi/memperbaiki</label>
         <div className="flex flex-wrap gap-2 mt-2">
           <button onClick={salin} disabled={!pegBelum.length} className="px-3 py-1.5 rounded-lg bg-[#0B4D3E] hover:bg-[#0d5c4a] text-white disabled:opacity-40">Salin skrip</button>
           <button onClick={unduhSkrip} disabled={!pegBelum.length} className="px-3 py-1.5 rounded-lg border border-sky-300 bg-white hover:bg-sky-100 disabled:opacity-40">Unduh skrip (.js)</button>
