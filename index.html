@@ -91,14 +91,33 @@ const KABKOTA_LIST = [
   "Aceh Utara", "Bener Meriah", "Bireuen", "Gayo Lues", "Nagan Raya",
   "Pidie", "Pidie Jaya", "Simeulue"
 ];
-// Normalisasi nama kab/kota ke daftar resmi (mis. "Kab. Aceh Besar" → "Aceh Besar").
+// Normalisasi nama kab/kota ke daftar resmi. Menangani "Kab. Aceh Besar", nilai ganda
+// ("Bireuen Kab. Bireuen"), dan noise ("Aceh Barat Beda Satminkal") dengan mencari nama resmi
+// yang TERKANDUNG di dalam nilai (frasa terpanjang menang).
 const KAB_NORM = {};
-KABKOTA_LIST.forEach((c) => { const n = c.toLowerCase().trim(); KAB_NORM[n] = c; KAB_NORM[n.replace(/^(kota|kabupaten|kab\.?)\s+/, "")] = c; });
+const KAB_PHRASES = [];
+KABKOTA_LIST.forEach((c) => {
+  const n = c.toLowerCase().trim();
+  const core = n.replace(/^(kota|kabupaten|kab\.?)\s+/, "");
+  KAB_NORM[n] = c; KAB_NORM[core] = c;
+  KAB_PHRASES.push([n, c]); if (core !== n) KAB_PHRASES.push([core, c]);
+});
+KAB_PHRASES.sort((a, b) => b[0].length - a[0].length);
+const _kanonKabCache = {};
 function kanonKab(k) {
-  const n = String(k || "").toLowerCase().trim().replace(/\s+/g, " ");
-  if (KAB_NORM[n]) return KAB_NORM[n];
-  const s = n.replace(/^(kabupaten|kab\.?|kota)\s+/, "");
-  return KAB_NORM[s] || String(k || "").trim() || "(tanpa kab/kota)";
+  const key = String(k == null ? "" : k);
+  if (key in _kanonKabCache) return _kanonKabCache[key];
+  const n = key.toLowerCase().replace(/[.,]/g, " ").replace(/\s+/g, " ").trim();
+  let hasil;
+  if (!n) hasil = "(tanpa kab/kota)";
+  else if (KAB_NORM[n]) hasil = KAB_NORM[n];
+  else if (KAB_NORM[n.replace(/^(kabupaten|kab|kota)\s+/, "")]) hasil = KAB_NORM[n.replace(/^(kabupaten|kab|kota)\s+/, "")];
+  else {
+    const padded = " " + n + " ";
+    const hit = KAB_PHRASES.find(([p]) => padded.includes(" " + p + " "));
+    hasil = hit ? hit[1] : key.trim();
+  }
+  return (_kanonKabCache[key] = hasil);
 }
 // Titik tengah (centroid) tiap kab/kota, sumber: BPS via yusufsyaifudin/wilayah-indonesia (province_id 11 = Aceh)
 const KABKOTA_COORDS = {
