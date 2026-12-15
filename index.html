@@ -7584,6 +7584,9 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
   // cocok dengan "MTsS Pasie Raja".
   const STOP_NAMA = /\b(mi|min|mis|mts|mtsn|mtss|ma|man|mas|mak|makn|ra|ran|madrasah|ibtidaiyah|tsanawiyah|aliyah|raudhatul|athfal|swasta|negeri|terpadu|islam)\b/g;
   const intiNama = (nama, kab) => { let s = " " + norm(nama) + " "; norm(kab).split(/\s+/).forEach((w) => { if (w.length > 2) s = s.replace(new RegExp("\\b" + w.replace(/[^a-z0-9]/g, "") + "\\b", "g"), " "); }); return s.replace(STOP_NAMA, " ").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim(); };
+  // Jenjang dari 3 digit awal NSM (111=MI, 121=MTs, 131=MA, 101=RA) — supaya "MI Darul Hikmah" tidak dikira sama dengan "MA Darul Hikmah".
+  const JPFX = { "111": "MI", "121": "MTs", "131": "MA", "132": "MAK", "141": "MAK", "101": "RA" };
+  const jenjangOf = (nsm, jenjangField) => JPFX[digit(nsm).slice(0, 3)] || normJ(jenjangField) || "";
   const hasil = useMemo(() => {
     if (!emisRows) return null;
     const emisMap = new Map(); emisRows.forEach((r) => { if (r.nsm) emisMap.set(r.nsm, r); });
@@ -7598,22 +7601,23 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
       if (e.stat) { if (statPeta(m) !== e.stat) statusBeda++; else if (!eksplisitPeta(m)) belumEksplisit++; }
       if (e.jen && m.jenjang && normJ(m.jenjang) !== e.jen) jenjangBeda++;
     });
-    // Pass 1 — nama sama persis + kab sama = NSM berubah.
+    // Pass 1 — nama sama persis + kab sama + JENJANG sama = NSM berubah.
     const asingByKey = new Map();
-    asing.forEach((m) => { const ci = intiNama(m.nama, m.kabkota); if (ci.length < 3) return; const key = norm(m.kabkota) + "|" + ci; (asingByKey.get(key) || asingByKey.set(key, []).get(key)).push(m); });
+    asing.forEach((m) => { const ci = intiNama(m.nama, m.kabkota); if (ci.length < 3) return; const key = jenjangOf(m.nsm, m.jenjang) + "|" + norm(m.kabkota) + "|" + ci; (asingByKey.get(key) || asingByKey.set(key, []).get(key)).push(m); });
     const usedAsing = new Set();
     belum.forEach((r) => {
       r.cocokPeta = null; r.miripPeta = null;
       const ci = intiNama(r.nama, r.kabkota); if (ci.length < 3) return;
-      const cands = asingByKey.get(norm(r.kabkota) + "|" + ci);
+      const cands = asingByKey.get(jenjangOf(r.nsm, r.jenjang) + "|" + norm(r.kabkota) + "|" + ci);
       if (cands) { const m = cands.find((x) => !usedAsing.has(x.id)); if (m) { r.cocokPeta = m; usedAsing.add(m.id); } }
     });
-    // Pass 2 — nama mirip (beda ejaan tipis) + kab sama = mungkin NSM berubah (ditandai saja).
+    // Pass 2 — nama mirip (beda ejaan tipis) + kab sama + JENJANG sama = mungkin NSM berubah (ditandai saja).
     const sisaByKab = {}; asing.forEach((m) => { if (usedAsing.has(m.id)) return; (sisaByKab[norm(m.kabkota)] = sisaByKab[norm(m.kabkota)] || []).push(m); });
     belum.filter((r) => !r.cocokPeta).forEach((r) => {
       const ci = intiNama(r.nama, r.kabkota); if (ci.length < 4) return;
+      const rj = jenjangOf(r.nsm, r.jenjang);
       let best = null, bestD = 99;
-      (sisaByKab[norm(r.kabkota)] || []).forEach((m) => { if (usedAsing.has(m.id)) return; const cj = intiNama(m.nama, m.kabkota); if (cj.length < 4) return; const d = editDist(ci, cj); if (d > 0 && d < bestD) { bestD = d; best = m; } });
+      (sisaByKab[norm(r.kabkota)] || []).forEach((m) => { if (usedAsing.has(m.id) || jenjangOf(m.nsm, m.jenjang) !== rj) return; const cj = intiNama(m.nama, m.kabkota); if (cj.length < 4) return; const d = editDist(ci, cj); if (d > 0 && d < bestD) { bestD = d; best = m; } });
       if (best && bestD <= 2) { r.miripPeta = best; r.miripD = bestD; usedAsing.add(best.id); }
     });
     const nsmBerubah = belum.filter((r) => r.cocokPeta);
@@ -7622,9 +7626,9 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
     const petaYatim = asing.filter((m) => !usedAsing.has(m.id));
     // Deteksi kemungkinan duplikat di "Hanya di PETA": ada madrasah lain di Master dgn nama sama (kab sama) yang NSM-nya cocok EMIS.
     const masterByName = {};
-    masterList.forEach((m) => { const ci = intiNama(m.nama, m.kabkota); if (ci.length < 3) return; const key = norm(m.kabkota) + "|" + ci; (masterByName[key] = masterByName[key] || []).push(m); });
+    masterList.forEach((m) => { const ci = intiNama(m.nama, m.kabkota); if (ci.length < 3) return; const key = jenjangOf(m.nsm, m.jenjang) + "|" + norm(m.kabkota) + "|" + ci; (masterByName[key] = masterByName[key] || []).push(m); });
     const dupInfo = new Map();
-    asing.forEach((m) => { const ci = intiNama(m.nama, m.kabkota); if (ci.length < 3) return; const grp = masterByName[norm(m.kabkota) + "|" + ci] || []; const lain = grp.find((x) => x.id !== m.id && emisMap.has(digit(x.nsm))); if (lain) dupInfo.set(m.id, lain); });
+    asing.forEach((m) => { const ci = intiNama(m.nama, m.kabkota); if (ci.length < 3) return; const grp = masterByName[jenjangOf(m.nsm, m.jenjang) + "|" + norm(m.kabkota) + "|" + ci] || []; const lain = grp.find((x) => x.id !== m.id && emisMap.has(digit(x.nsm))); if (lain) dupInfo.set(m.id, lain); });
     return { belum, asing, cocok, emisN: emisMap.size, petaN: petaMap.size, emisLU, statusBeda, belumEksplisit, jenjangBeda, nsmBerubah, mirip, benarBaru, petaYatim, dupInfo, dupCount: dupInfo.size };
   }, [emisRows, masterList]);
   const perbaikiStatus = () => {
