@@ -2686,6 +2686,7 @@ function App() {
     { id: "rombel", label: "Rombel & Siswa", icon: "school" },
     { id: "inklusi", label: "Siswa Inklusi", icon: "heart" },
     { id: "master", label: "Master Madrasah", icon: "sheet" },
+    { id: "kualitas", label: "Kualitas Data", icon: "alert" },
     { id: "analisis", label: "Analisis Beban Kerja", icon: "chart" },
     { id: "mapel", label: "Kebutuhan per Mapel", icon: "book" },
     { id: "cekformasi", label: "Cek Formasi Mutasi", icon: "check" },
@@ -2706,7 +2707,7 @@ function App() {
 
   const NAV_GROUP_LABELS = {
     dashboard: null, profil: null,
-    guru: "Data Pokok", tendik: "Data Pokok", pengawas: "Data Pokok", rombel: "Data Pokok", inklusi: "Data Pokok", master: "Data Pokok",
+    guru: "Data Pokok", tendik: "Data Pokok", pengawas: "Data Pokok", rombel: "Data Pokok", inklusi: "Data Pokok", master: "Data Pokok", kualitas: "Data Pokok",
     analisis: "Analisis & Kebutuhan", mapel: "Analisis & Kebutuhan", rekomendasi: "Analisis & Kebutuhan", isian: "Analisis & Kebutuhan", peta: "Analisis & Kebutuhan", pensiun: "Analisis & Kebutuhan", akg: "Analisis & Kebutuhan", kebutuhanEmis: "Analisis & Kebutuhan",
     cetak: "Dokumen & Sistem", laporan: "Dokumen & Sistem", pengaturan: "Dokumen & Sistem"
   };
@@ -2869,6 +2870,7 @@ function App() {
             {tab === "rombel" && <DataRombelTab list={rombelList} lockIdentity={identity.role === "madrasah" ? identity : null} masterList={masterList.data} activeYear={activeYear} />}
             {tab === "inklusi" && <DataSiswaInklusiTab list={siswaInklusiList} lockIdentity={identity.role === "madrasah" ? identity : null} masterList={masterList.data} guruData={guruList.data} activeYear={activeYear} />}
             {tab === "master" && identity.role === "kanwil" && <MasterMadrasahTab masterList={masterList.data} setMasterList={masterList.setData} guruData={guruList.data} activeYear={activeYear} />}
+            {tab === "kualitas" && identity.role === "kanwil" && <KualitasDataTab guruList={guruList} yearGuru={yearGuruActive} yearRombel={yearRombel} masterList={masterList} settings={settings} activeYear={activeYear} />}
             {tab === "analisis" && identity.role === "kanwil" && <AnalisisTab analysis={analysis} settings={settings} ipg={ipg} rekapPenyebab={rekapPenyebab} kompetensiSummary={kompetensiSummary} />}
             {tab === "mapel" && identity.role === "kanwil" && <MapelAnalysisTab mapelAnalysis={mapelAnalysis} rombelData={rombelList.data} guruData={guruList.data} setGuruData={guruList.setData} settings={settings} onUpdateSettings={saveSettings} yearGuru={yearGuruActive} yearRombel={yearRombel} activeYear={activeYear} />}
             {tab === "cekformasi" && identity.role === "kanwil" && <CekFormasiTab mapelAnalysis={mapelAnalysis} guruData={yearGuruActive} rombelData={yearRombel} settings={settings} activeYear={activeYear} isianList={yearIsian} pilihanList={pilihanList.data} />}
@@ -4791,13 +4793,9 @@ function DataGuruTab({ list, settings, lockIdentity, masterList, activeYear }) {
 
   return (
     <div className="space-y-4">
-      {!lockIdentity && <PegGandaCard list={list} activeYear={activeYear} />}
-      {!lockIdentity && <KepalaGandaCard list={list} activeYear={activeYear} />}
       {!lockIdentity && <SegarkanGuruEmisCard list={list} activeYear={activeYear} masterList={masterList} />}
       {!lockIdentity && <MapelJtmEmis4Card list={list} activeYear={activeYear} settings={settings} masterList={masterList} />}
       {!lockIdentity && <SertifikasiEmisImportCard list={list} activeYear={activeYear} />}
-      {!lockIdentity && <StatusNrgPanel guruData={list.data} activeYear={activeYear} />}
-      {!lockIdentity && <KepalaMadrasahMapelPanel guruData={list.data} setGuruData={list.setData} settings={settings} />}
       <div className="flex flex-wrap items-center gap-2 justify-between">
         <div className="flex flex-wrap gap-2 items-center flex-1">
           <div className="relative">
@@ -7365,11 +7363,35 @@ function KepalaGandaCard({ list, activeYear }) {
     list.setData(list.data.map((x) => (x.id === g.id ? { ...x, tugas: "Guru Mapel", jamMengajar: x.jamMengajar === "0" ? "" : x.jamMengajar } : x)));
     setPesan(`${g.nama} (${g.madrasah}) kini tercatat Guru Mapel. Kepala Madrasah madrasah ini tersisa satu — periksa dokumen Cetak-nya.`);
   };
+  const ekspor = () => {
+    const flat = grup.flatMap((a, gi) => a.map((g) => ({ gi: gi + 1, g, n: a.length })));
+    exportData(flat, `Checklist_Kepala_Madrasah_Ganda_${ymdLokal(new Date())}.xlsx`, ({ gi, g, n }) => ({
+      "No. Madrasah": gi,
+      "Kab/Kota": g.kabkota || "",
+      "Madrasah": g.madrasah || "",
+      "Jenjang": g.jenjang || "",
+      "NSM": g.nsm || "",
+      "Jml tercatat Kepala": n,
+      "Nama": g.nama || "",
+      "NIP/NUPTK": g.nip || "",
+      "PEG ID": g.pegId || "",
+      "Status Kepegawaian": g.statusKepegawaian || "",
+      "Pangkat/Gol": g.pangkat || "",
+      "Mapel": g.mapel || "",
+      "Mapel Latar Belakang": g.mapelLatarBelakang || "",
+      "Jam Mengajar": g.jamMengajar || "",
+      "Data EMIS per": g.emisGuruPada || "",
+      "Kepala sebenarnya? (Ya/Tidak)": "",
+      "Jadikan Guru Mapel? (Ya/Tidak)": "",
+      "Catatan": ""
+    }));
+  };
   const jml = grup.reduce((s, a) => s + a.length, 0);
   return (
     <Card className="p-4 border-amber-200">
       <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="alert" size={16} /> Kepala Madrasah ganda di Data Guru TA {activeYear} ({grup.length} madrasah)</h3>
       <p className="text-xs text-stone-500 mt-0.5">{grup.length} madrasah punya lebih dari satu guru bertugas "Kepala Madrasah" (total {jml} orang). Lazimnya satu Kepala sebenarnya, satu lagi mantan Kepala dari tempat lain yang dimutasi jadi guru tetapi kolom TUGAS di EMIS masih tertinggal. Pilih yang <strong>bukan</strong> Kepala sekarang, lalu jadikan Guru Mapel.</p>
+      <button onClick={ekspor} className="mt-2 px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50 inline-flex items-center gap-1.5"><Icon name="download" size={13} /> Unduh Checklist (Excel)</button>
       {pesan && <p className="mt-2 text-xs p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">{pesan}</p>}
       <div className="overflow-x-auto mt-3">
         <table className="w-full text-xs">
@@ -7384,6 +7406,73 @@ function KepalaGandaCard({ list, activeYear }) {
         </table>
       </div>
     </Card>
+  );
+}
+
+/* ============================== PUSAT KUALITAS DATA ==============================
+   Satu halaman kontrol: semua pendeteksi anomali dikumpulkan di sini supaya tab lain
+   (Data Guru, Kebutuhan per Mapel, Master) tidak penuh. Scorecard di atas, panel aksi di bawah. */
+function KualitasDataTab({ guruList, yearGuru, yearRombel, masterList, settings, activeYear }) {
+  const guruData = guruList.data;
+  const ringkas = useMemo(() => {
+    const aktifTahun = (g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear && g.statusAktif !== "Non-Aktif";
+    const kepMap = {};
+    guruData.forEach((g) => { if (!aktifTahun(g) || !isKepalaMadrasahTugas(g.tugas)) return; const k = regKey(g.nsm, g.madrasah, g.kabkota) + "|" + g.jenjang; kepMap[k] = (kepMap[k] || 0) + 1; });
+    const kepalaGanda = Object.values(kepMap).filter((n) => n > 1).length;
+    const pegMap = {};
+    guruData.forEach((g) => { if (!aktifTahun(g)) return; const p = String(g.pegId || "").replace(/\D/g, ""); if (!p) return; pegMap[p] = (pegMap[p] || 0) + 1; });
+    const pegGanda = Object.values(pegMap).filter((n) => n > 1).length;
+    const digit = (x) => String(x || "").replace(/\D/g, "");
+    const nsmMaster = new Set(masterList.data.map((m) => digit(m.nsm)).filter(Boolean));
+    const nsmBelum = new Set();
+    guruData.forEach((g) => { if (!aktifTahun(g)) return; const k = digit(g.nsm); if (k && !nsmMaster.has(k)) nsmBelum.add(k); });
+    const madrasahBelum = nsmBelum.size;
+    const kepalaMengajar = findKepalaMadrasahDenganMapel(guruData, settings).length;
+    const jabatan = buildJabatanBerlebih(yearGuru || [], yearRombel || [], settings).length;
+    const rombelKurang = buildRombelKurang(yearRombel || []).length;
+    let nrgBelum = 0, nrgMismatch = 0;
+    guruData.forEach((g) => { if (!aktifTahun(g) || !g.emisSertifPada || !(g.kodeSertifikasi || g.bidangSertifikasi)) return; const s = statusNrgGuru(g); if (s.status === "belum") nrgBelum++; else if (!s.kodeCocok) nrgMismatch++; });
+    return { kepalaGanda, pegGanda, madrasahBelum, kepalaMengajar, jabatan, rombelKurang, nrgBelum, nrgMismatch };
+  }, [guruData, yearGuru, yearRombel, masterList.data, settings, activeYear]);
+
+  const tiles = [
+    { id: "q-kepala-ganda", goto: "q-kepala-ganda", label: "Kepala Madrasah ganda", n: ringkas.kepalaGanda, tone: ringkas.kepalaGanda ? "rose" : "emerald", note: "madrasah dengan >1 guru bertugas Kepala" },
+    { id: "q-peg-ganda", goto: "q-peg-ganda", label: "PEG ID ganda", n: ringkas.pegGanda, tone: ringkas.pegGanda ? "rose" : "emerald", note: "satu PEG ID tercatat lebih dari sekali" },
+    { id: "q-kepala-mapel", goto: "q-kepala-mapel", label: "Kepala masih mengajar mapel", n: ringkas.kepalaMengajar, tone: ringkas.kepalaMengajar ? "amber" : "emerald", note: "mapel perlu dipindah ke latar belakang" },
+    { id: "q-jabatan", goto: "q-jabatan", label: "Jabatan perlu verifikasi", n: ringkas.jabatan, tone: ringkas.jabatan ? "amber" : "emerald", note: "Wakamad/Koordinator di atas batas KMA 736" },
+    { id: "q-rombel-kurang", goto: "q-rombel-kurang", label: "Rombel terindikasi kurang", n: ringkas.rombelKurang, tone: ringkas.rombelKurang ? "amber" : "emerald", note: "rasio siswa/rombel di atas kapasitas" },
+    { id: "q-madrasah-master", goto: "q-madrasah-master", label: "Madrasah belum di Master", n: ringkas.madrasahBelum, tone: ringkas.madrasahBelum ? "amber" : "emerald", note: "NSM guru belum ada di Master" },
+    { id: "q-nrg-mismatch", goto: "q-nrg", label: "NRG ≠ kode sertifikasi", n: ringkas.nrgMismatch, tone: ringkas.nrgMismatch ? "amber" : "emerald", note: "perlu diperiksa kembali" },
+    { id: "q-nrg-belum", goto: "q-nrg", label: "Belum ada NRG", n: ringkas.nrgBelum, tone: "slate", note: "informasi — sebagian normal (PPG baru)" },
+  ];
+  const toneCls = { rose: "bg-rose-50 border-rose-200 text-rose-800", amber: "bg-amber-50 border-amber-200 text-amber-900", emerald: "bg-emerald-50 border-emerald-200 text-emerald-800", slate: "bg-stone-50 border-stone-200 text-stone-700" };
+  const totalMasalah = ringkas.kepalaGanda + ringkas.pegGanda + ringkas.madrasahBelum + ringkas.kepalaMengajar + ringkas.jabatan + ringkas.rombelKurang + ringkas.nrgMismatch;
+  const kePanel = (id) => { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
+
+  return (
+    <div className="space-y-4">
+      <Card className="p-5">
+        <h3 className="font-semibold font-display flex items-center gap-2 text-lg"><Icon name="alert" size={18} /> Pusat Kualitas Data — TA {activeYear}</h3>
+        <p className="text-xs text-stone-500 mt-1">Satu tempat untuk melihat dan membereskan semua anomali data sebelum analisis dikirim ke daerah. {totalMasalah === 0 ? "Semua bersih 🎉" : `Saat ini ada ${fmtNum(totalMasalah)} temuan yang perlu ditindaklanjuti (di luar "Belum ada NRG" yang sebagian normal).`} Klik kartu untuk melompat ke panelnya.</p>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mt-4">
+          {tiles.map((t) => (
+            <button key={t.id} onClick={() => t.n > 0 && kePanel(t.goto)} className={`text-left rounded-lg border p-3 ${toneCls[t.tone]} ${t.n > 0 ? "hover:brightness-95 cursor-pointer" : "cursor-default opacity-80"}`}>
+              <p className="text-[11px] leading-tight font-medium">{t.label}</p>
+              <p className="text-2xl font-bold mt-1">{fmtNum(t.n)}</p>
+              <p className="text-[10px] mt-0.5 opacity-80 leading-tight">{t.note}</p>
+            </button>
+          ))}
+        </div>
+      </Card>
+      <div id="q-kepala-ganda" style={{ scrollMarginTop: "1rem" }}><KepalaGandaCard list={guruList} activeYear={activeYear} /></div>
+      <div id="q-peg-ganda" style={{ scrollMarginTop: "1rem" }}><PegGandaCard list={guruList} activeYear={activeYear} /></div>
+      <div id="q-kepala-mapel" style={{ scrollMarginTop: "1rem" }}><KepalaMadrasahMapelPanel guruData={guruList.data} setGuruData={guruList.setData} settings={settings} /></div>
+      <div id="q-jabatan" style={{ scrollMarginTop: "1rem" }}><JabatanBerlebihPanel yearGuru={yearGuru || []} yearRombel={yearRombel || []} settings={settings} activeYear={activeYear} /></div>
+      <div id="q-rombel-kurang" style={{ scrollMarginTop: "1rem" }}><RombelKurangPanel yearRombel={yearRombel || []} activeYear={activeYear} /></div>
+      <div id="q-madrasah-master" style={{ scrollMarginTop: "1rem" }}><MadrasahBelumDiMasterCard guruData={guruList.data} masterList={masterList.data} setMasterList={masterList.setData} activeYear={activeYear} /></div>
+      <div id="q-nrg" style={{ scrollMarginTop: "1rem" }}><StatusNrgPanel guruData={guruList.data} activeYear={activeYear} /></div>
+      {totalMasalah === 0 && ringkas.nrgBelum === 0 && <Card className="p-6 text-center text-sm text-emerald-700"><Icon name="check" size={28} className="mx-auto mb-2" /> Tidak ada anomali data terdeteksi untuk TA {activeYear}. Data siap untuk dianalisis.</Card>}
+    </div>
   );
 }
 
@@ -7612,9 +7701,7 @@ function MapelAnalysisTab({ mapelAnalysis, rombelData, guruData, setGuruData, se
     <div className="space-y-4">
       <UnmatchedMapelPanel guruData={guruData} setGuruData={setGuruData} settings={settings} onUpdateSettings={onUpdateSettings} />
       <BebanMengajarPanel mapelAnalysis={mapelAnalysis} guruData={guruData} settings={settings} />
-      <JabatanBerlebihPanel yearGuru={yearGuru || []} yearRombel={yearRombel || []} settings={settings} activeYear={activeYear} />
       <RombelRasioPanel yearRombel={yearRombel || []} activeYear={activeYear} />
-      <RombelKurangPanel yearRombel={yearRombel || []} activeYear={activeYear} />
       <LinearitasRekapPanel yearGuru={yearGuru || []} activeYear={activeYear} />
       <MutasiChecker mapelAnalysis={mapelAnalysis} rombelData={rombelData} settings={settings} />
       <Card className="p-4 flex flex-wrap items-center gap-2">
@@ -8967,7 +9054,6 @@ function MasterMadrasahTab({ masterList, setMasterList, guruData = [], activeYea
 
   return (
     <div className="space-y-4">
-      <MadrasahBelumDiMasterCard guruData={guruData} masterList={masterList} setMasterList={setMasterList} activeYear={activeYear} />
       <Card className="p-5">
         <h3 className="font-semibold mb-1 flex items-center gap-2 font-display"><Icon name="sheet" size={16} /> Master Data Madrasah</h3>
         <p className="text-xs text-stone-500 mb-4">Unggah daftar master madrasah (dari EMIS: NPSN, NSM, Nama, Jenjang, Kab/Kota, dst). Data ini jadi acuan NSM + validasi, dan dipakai untuk membuat template isian rombel/siswa yang sudah pre-filled per kab/kota.</p>
