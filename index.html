@@ -91,6 +91,15 @@ const KABKOTA_LIST = [
   "Aceh Utara", "Bener Meriah", "Bireuen", "Gayo Lues", "Nagan Raya",
   "Pidie", "Pidie Jaya", "Simeulue"
 ];
+// Normalisasi nama kab/kota ke daftar resmi (mis. "Kab. Aceh Besar" → "Aceh Besar").
+const KAB_NORM = {};
+KABKOTA_LIST.forEach((c) => { const n = c.toLowerCase().trim(); KAB_NORM[n] = c; KAB_NORM[n.replace(/^(kota|kabupaten|kab\.?)\s+/, "")] = c; });
+function kanonKab(k) {
+  const n = String(k || "").toLowerCase().trim().replace(/\s+/g, " ");
+  if (KAB_NORM[n]) return KAB_NORM[n];
+  const s = n.replace(/^(kabupaten|kab\.?|kota)\s+/, "");
+  return KAB_NORM[s] || String(k || "").trim() || "(tanpa kab/kota)";
+}
 // Titik tengah (centroid) tiap kab/kota, sumber: BPS via yusufsyaifudin/wilayah-indonesia (province_id 11 = Aceh)
 const KABKOTA_COORDS = {
   "Kota Banda Aceh": [5.54167, 95.33333], "Kota Sabang": [5.82164, 95.31086], "Kota Langsa": [4.47, 97.93],
@@ -2882,7 +2891,7 @@ function App() {
             {tab === "rombel" && <DataRombelTab list={rombelList} lockIdentity={identity.role === "madrasah" ? identity : null} masterList={masterList.data} activeYear={activeYear} />}
             {tab === "inklusi" && <DataSiswaInklusiTab list={siswaInklusiList} lockIdentity={identity.role === "madrasah" ? identity : null} masterList={masterList.data} guruData={guruList.data} activeYear={activeYear} />}
             {tab === "master" && identity.role === "kanwil" && <MasterMadrasahTab masterList={masterList.data} setMasterList={masterList.setData} guruData={guruList.data} activeYear={activeYear} />}
-            {tab === "kualitas" && identity.role === "kanwil" && <KualitasDataTab guruList={guruList} yearGuru={yearGuruActive} yearRombel={yearRombel} masterList={masterList} settings={settings} activeYear={activeYear} onGoto={setTab} />}
+            {tab === "kualitas" && identity.role === "kanwil" && <KualitasDataTab guruList={guruList} yearGuru={yearGuruActive} yearRombel={yearRombel} masterList={masterList} settings={settings} activeYear={activeYear} onGoto={setTab} rombelList={rombelList} tendikList={tendikList} pengawasList={pengawasList} />}
             {tab === "analisis" && identity.role === "kanwil" && <AnalisisTab analysis={analysis} settings={settings} ipg={ipg} rekapPenyebab={rekapPenyebab} kompetensiSummary={kompetensiSummary} />}
             {tab === "mapel" && identity.role === "kanwil" && <MapelAnalysisTab mapelAnalysis={mapelAnalysis} rombelData={rombelList.data} guruData={guruList.data} setGuruData={guruList.setData} settings={settings} onUpdateSettings={saveSettings} yearGuru={yearGuruActive} yearRombel={yearRombel} activeYear={activeYear} />}
             {tab === "cekformasi" && identity.role === "kanwil" && <CekFormasiTab mapelAnalysis={mapelAnalysis} guruData={yearGuruActive} rombelData={yearRombel} settings={settings} activeYear={activeYear} isianList={yearIsian} pilihanList={pilihanList.data} />}
@@ -7426,29 +7435,31 @@ function KepalaGandaCard({ list, activeYear }) {
 function buildKesiapanKab(yearGuru, yearRombel, settings) {
   const dg = (x) => String(x || "").replace(/\D/g, "");
   const kab = {};
-  const ensure = (k) => kab[k] || (kab[k] = { kab: k || "(tanpa kab)", guru: 0, mad: new Set(), sertif: 0, nrg: 0, linCek: 0, linSesuai: 0, romMad: new Set(), kepalaGanda: 0, jabatan: 0, rombelKurang: 0 });
+  const ensure = (k) => kab[k] || (kab[k] = { kab: kanonKab(k), guru: 0, mad: new Set(), sertif: 0, nrg: 0, linCek: 0, linSesuai: 0, romMad: new Set(), kepalaGanda: 0, jabatan: 0, rombelKurang: 0 });
   const kepMap = {};
   yearGuru.forEach((g) => {
-    const x = ensure(g.kabkota);
+    const x = ensure(kanonKab(g.kabkota));
     x.guru++; if (g.nsm) x.mad.add(dg(g.nsm));
     if (g.kodeSertifikasi || g.bidangSertifikasi) {
       x.sertif++; if (dg(g.nrg).length >= 10) x.nrg++;
       const lin = cekLinearitas(g, g.jenjang, g.mapel);
       if (lin && (lin.status === "linear" || lin.status === "tidak")) { x.linCek++; if (lin.status === "linear") x.linSesuai++; }
     }
-    if (isKepalaMadrasahTugas(g.tugas)) { const kk = regKey(g.nsm, g.madrasah, g.kabkota) + "|" + g.jenjang; (kepMap[kk] = kepMap[kk] || { kab: g.kabkota, n: 0 }).n++; }
+    if (isKepalaMadrasahTugas(g.tugas)) { const kk = regKey(g.nsm, g.madrasah, g.kabkota) + "|" + g.jenjang; (kepMap[kk] = kepMap[kk] || { kab: kanonKab(g.kabkota), n: 0 }).n++; }
   });
   Object.values(kepMap).forEach((v) => { if (v.n > 1) ensure(v.kab).kepalaGanda++; });
-  yearRombel.forEach((r) => { const x = ensure(r.kabkota); if (r.nsm) x.romMad.add(dg(r.nsm)); });
-  buildJabatanBerlebih(yearGuru, yearRombel, settings).rows.forEach((r) => ensure(r.kabkota).jabatan++);
-  buildRombelKurang(yearRombel).forEach((r) => ensure(r.kabkota).rombelKurang++);
+  yearRombel.forEach((r) => { const x = ensure(kanonKab(r.kabkota)); if (r.nsm) x.romMad.add(dg(r.nsm)); });
+  buildJabatanBerlebih(yearGuru, yearRombel, settings).rows.forEach((r) => ensure(kanonKab(r.kabkota)).jabatan++);
+  buildRombelKurang(yearRombel).forEach((r) => ensure(kanonKab(r.kabkota)).rombelKurang++);
   return Object.values(kab).map((x) => {
     const mad = x.mad.size;
-    const rombelCov = mad ? x.romMad.size / mad : 0;
-    const anomali = x.kepalaGanda + x.jabatan + x.rombelKurang;
-    const status = anomali === 0 && rombelCov >= 0.95 ? "siap" : (anomali <= 2 && rombelCov >= 0.8) ? "perhatian" : "belum";
-    return { kab: x.kab, madrasah: mad, guru: x.guru, pSertif: x.guru ? x.sertif / x.guru : 0, pNrg: x.sertif ? x.nrg / x.sertif : 0, pLinear: x.linCek ? x.linSesuai / x.linCek : null, rombelCov, anomali, kepalaGanda: x.kepalaGanda, jabatan: x.jabatan, rombelKurang: x.rombelKurang, status };
-  }).sort((a, b) => b.anomali - a.anomali || a.rombelCov - b.rombelCov || a.kab.localeCompare(b.kab));
+    const covered = [...x.mad].filter((n) => x.romMad.has(n)).length;
+    const rombelCov = mad ? covered / mad : 0;
+    const perluVerifikasi = x.jabatan + x.rombelKurang;
+    // Kesiapan dinilai dari ERROR NYATA (Kepala ganda) + cakupan rombel. Jabatan & rombel-kurang hanya info (perlu verifikasi, bukan penentu).
+    const status = x.kepalaGanda === 0 && rombelCov >= 0.98 ? "siap" : (x.kepalaGanda <= 2 && rombelCov >= 0.9) ? "perhatian" : "belum";
+    return { kab: x.kab, madrasah: mad, guru: x.guru, pSertif: x.guru ? x.sertif / x.guru : 0, pNrg: x.sertif ? x.nrg / x.sertif : 0, pLinear: x.linCek ? x.linSesuai / x.linCek : null, rombelCov, kepalaGanda: x.kepalaGanda, jabatan: x.jabatan, rombelKurang: x.rombelKurang, perluVerifikasi, status };
+  }).sort((a, b) => ({ belum: 0, perhatian: 1, siap: 2 }[a.status] - { belum: 0, perhatian: 1, siap: 2 }[b.status]) || b.kepalaGanda - a.kepalaGanda || a.rombelCov - b.rombelCov || a.kab.localeCompare(b.kab));
 }
 function KesiapanKabCard({ yearGuru, yearRombel, settings, activeYear }) {
   const [buka, setBuka] = useState(false);
@@ -7458,13 +7469,13 @@ function KesiapanKabCard({ yearGuru, yearRombel, settings, activeYear }) {
   const tone = { siap: "bg-emerald-100 text-emerald-800", perhatian: "bg-amber-100 text-amber-800", belum: "bg-rose-100 text-rose-800" };
   const label = { siap: "Siap", perhatian: "Perlu dibereskan", belum: "Perlu perhatian" };
   const ring = { siap: rows.filter((r) => r.status === "siap").length, perhatian: rows.filter((r) => r.status === "perhatian").length, belum: rows.filter((r) => r.status === "belum").length };
-  const ekspor = () => exportData(rows, `Kesiapan_Per_Kab_${(activeYear || "").replace(/\//g, "-")}.xlsx`, (r) => ({ "Kab/Kota": r.kab, Madrasah: r.madrasah, "Guru Aktif": r.guru, "% Sertifikasi": Math.round(r.pSertif * 100), "% NRG (dari bersertifikat)": Math.round(r.pNrg * 100), "% Linearitas": r.pLinear == null ? "" : Math.round(r.pLinear * 100), "Cakupan Rombel %": Math.round(r.rombelCov * 100), "Kepala Ganda": r.kepalaGanda, "Jabatan Perlu Verifikasi": r.jabatan, "Rombel Kurang": r.rombelKurang, "Total Anomali": r.anomali, Kesiapan: label[r.status] }));
+  const ekspor = () => exportData(rows, `Kesiapan_Per_Kab_${(activeYear || "").replace(/\//g, "-")}.xlsx`, (r) => ({ "Kab/Kota": r.kab, Madrasah: r.madrasah, "Guru Aktif": r.guru, "% Sertifikasi": Math.round(r.pSertif * 100), "% NRG (dari bersertifikat)": Math.round(r.pNrg * 100), "% Linearitas": r.pLinear == null ? "" : Math.round(r.pLinear * 100), "Cakupan Rombel %": Math.round(r.rombelCov * 100), "Kepala Ganda (error)": r.kepalaGanda, "Jabatan (verifikasi)": r.jabatan, "Rombel Kurang (verifikasi)": r.rombelKurang, Kesiapan: label[r.status] }));
   return (
     <Card className="p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="chart" size={16} /> Kesiapan Data per Kab/Kota ({rows.length})</h3>
-          <p className="text-xs text-stone-500 mt-0.5">Siap: <strong className="text-emerald-700">{ring.siap}</strong> · Perlu dibereskan: <strong className="text-amber-700">{ring.perhatian}</strong> · Perlu perhatian: <strong className="text-rose-700">{ring.belum}</strong>. Diurut dari yang paling banyak anomali — garap yang atas dulu sebelum kirim telaah ke daerah.</p>
+          <p className="text-xs text-stone-500 mt-0.5">Siap: <strong className="text-emerald-700">{ring.siap}</strong> · Perlu dibereskan: <strong className="text-amber-700">{ring.perhatian}</strong> · Perlu perhatian: <strong className="text-rose-700">{ring.belum}</strong>. Kesiapan dinilai dari <strong>Kepala ganda</strong> (error nyata) + <strong>cakupan rombel</strong>; kolom Verifikasi (jabatan + rombel kurang) hanya info. Diurut dari yang belum siap dulu.</p>
         </div>
         <div className="flex gap-2">
           <button onClick={() => setBuka((b) => !b)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">{buka ? "Sembunyikan" : "Tampilkan tabel"}</button>
@@ -7473,10 +7484,46 @@ function KesiapanKabCard({ yearGuru, yearRombel, settings, activeYear }) {
       </div>
       {buka && (
         <div className="overflow-x-auto mt-3 max-h-[28rem] overflow-y-auto">
-          <table className="w-full text-xs"><thead className="bg-stone-50 sticky top-0"><tr className="text-left text-stone-500"><th className="p-1.5">Kab/Kota</th><th className="p-1.5 text-right">Madrasah</th><th className="p-1.5 text-right">Guru</th><th className="p-1.5 text-right">%Sertif</th><th className="p-1.5 text-right">%NRG</th><th className="p-1.5 text-right">%Linear</th><th className="p-1.5 text-right">Rombel</th><th className="p-1.5 text-right">Anomali</th><th className="p-1.5">Kesiapan</th></tr></thead>
-          <tbody>{rows.map((r) => (<tr key={r.kab} className="border-t"><td className="p-1.5 font-medium">{r.kab}</td><td className="p-1.5 text-right">{fmtNum(r.madrasah)}</td><td className="p-1.5 text-right">{fmtNum(r.guru)}</td><td className="p-1.5 text-right">{pct(r.pSertif)}</td><td className="p-1.5 text-right">{pct(r.pNrg)}</td><td className="p-1.5 text-right">{pct(r.pLinear)}</td><td className="p-1.5 text-right">{pct(r.rombelCov)}</td><td className="p-1.5 text-right" title={`Kepala ganda ${r.kepalaGanda} · Jabatan ${r.jabatan} · Rombel kurang ${r.rombelKurang}`}>{fmtNum(r.anomali)}</td><td className="p-1.5"><span className={`px-2 py-0.5 rounded-full text-[10px] ${tone[r.status]}`}>{label[r.status]}</span></td></tr>))}</tbody></table>
-          <p className="text-[10px] text-stone-400 mt-1">%NRG = dari guru bersertifikat · %Linear = dari yang bisa dinilai KMA 737 · Rombel = madrasah yang sudah ada data rombel · Anomali = Kepala ganda + Jabatan + Rombel kurang (arahkan kursor untuk rincian).</p>
+          <table className="w-full text-xs"><thead className="bg-stone-50 sticky top-0"><tr className="text-left text-stone-500"><th className="p-1.5">Kab/Kota</th><th className="p-1.5 text-right">Madrasah</th><th className="p-1.5 text-right">Guru</th><th className="p-1.5 text-right">%Sertif</th><th className="p-1.5 text-right">%NRG</th><th className="p-1.5 text-right">%Linear</th><th className="p-1.5 text-right">Rombel</th><th className="p-1.5 text-right">Kep.&nbsp;Ganda</th><th className="p-1.5 text-right">Verifikasi</th><th className="p-1.5">Kesiapan</th></tr></thead>
+          <tbody>{rows.map((r) => (<tr key={r.kab} className="border-t"><td className="p-1.5 font-medium">{r.kab}</td><td className="p-1.5 text-right">{fmtNum(r.madrasah)}</td><td className="p-1.5 text-right">{fmtNum(r.guru)}</td><td className="p-1.5 text-right">{pct(r.pSertif)}</td><td className="p-1.5 text-right">{pct(r.pNrg)}</td><td className="p-1.5 text-right">{pct(r.pLinear)}</td><td className="p-1.5 text-right">{pct(r.rombelCov)}</td><td className={`p-1.5 text-right ${r.kepalaGanda > 0 ? "text-rose-700 font-semibold" : "text-stone-400"}`}>{fmtNum(r.kepalaGanda)}</td><td className="p-1.5 text-right text-stone-500" title={`Jabatan ${r.jabatan} · Rombel kurang ${r.rombelKurang}`}>{fmtNum(r.perluVerifikasi)}</td><td className="p-1.5"><span className={`px-2 py-0.5 rounded-full text-[10px] ${tone[r.status]}`}>{label[r.status]}</span></td></tr>))}</tbody></table>
+          <p className="text-[10px] text-stone-400 mt-1">%NRG = dari guru bersertifikat · %Linear = dari yang bisa dinilai KMA 737 · Rombel = cakupan madrasah yang sudah ada data rombel · Kep. Ganda = error yang harus dibereskan · Verifikasi = jabatan + rombel kurang (perlu dicek, bukan penentu kesiapan).</p>
         </div>
+      )}
+    </Card>
+  );
+}
+
+function KabkotaNormalizerCard({ guruList, rombelList, tendikList, pengawasList, masterList }) {
+  const [pesan, setPesan] = useState("");
+  const lists = [["Guru", guruList], ["Rombel", rombelList], ["Tendik", tendikList], ["Pengawas", pengawasList], ["Master", masterList]];
+  const analisa = useMemo(() => {
+    const variasi = {}; let total = 0;
+    lists.forEach(([, hook]) => (hook.data || []).forEach((r) => {
+      const asli = String(r.kabkota || "").trim(); if (!asli) return;
+      const kanon = kanonKab(asli);
+      if (asli !== kanon) { total++; const key = asli + " → " + kanon; variasi[key] = (variasi[key] || 0) + 1; }
+    }));
+    return { rincian: Object.entries(variasi).sort((a, b) => b[1] - a[1]), total };
+  }, [guruList.data, rombelList.data, tendikList.data, pengawasList.data, masterList.data]);
+  if (!analisa.total) return null;
+  const samakan = () => {
+    if (!window.confirm(`Samakan nama kab/kota ke daftar resmi untuk ${analisa.total} catatan di tabel Guru, Rombel, Tendik, Pengawas, dan Master? Hanya kolom kab/kota yang diubah.`)) return;
+    lists.forEach(([, hook]) => {
+      let ubah = false;
+      const next = (hook.data || []).map((r) => { const asli = String(r.kabkota || "").trim(); if (!asli) return r; const k = kanonKab(asli); if (asli !== k) { ubah = true; return { ...r, kabkota: k }; } return r; });
+      if (ubah) hook.setData(next);
+    });
+    setPesan(`Selesai — ${analisa.total} catatan disamakan ke nama kab/kota resmi.`);
+  };
+  return (
+    <Card className="p-4 border-amber-200">
+      <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="alert" size={16} /> Nama kab/kota perlu diseragamkan ({fmtNum(analisa.total)} catatan)</h3>
+      <p className="text-xs text-stone-500 mt-0.5">Ada penulisan kab/kota yang berbeda dari 23 nama resmi (mis. "Kab. Aceh Besar" vs "Aceh Besar"). Ini bisa memecah madrasah antar dua ejaan di filter & Cek Formasi. Samakan agar seragam — hanya kolom kab/kota yang diubah.</p>
+      {pesan ? <p className="mt-2 text-xs p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">{pesan}</p> : (
+        <>
+          <div className="mt-2 flex flex-wrap gap-1.5">{analisa.rincian.slice(0, 20).map(([k, n]) => (<span key={k} className="text-[11px] px-2 py-0.5 rounded-full bg-stone-100 text-stone-600">{k} ({fmtNum(n)})</span>))}</div>
+          <button onClick={samakan} className="mt-3 px-3 py-1.5 text-xs rounded-lg bg-[#0B4D3E] text-white hover:bg-[#0d5c4a]">Samakan ke daftar resmi ({fmtNum(analisa.total)})</button>
+        </>
       )}
     </Card>
   );
@@ -7497,7 +7544,7 @@ function BackupReminderBanner({ onGoto }) {
 /* ============================== PUSAT KUALITAS DATA ==============================
    Satu halaman kontrol: semua pendeteksi anomali dikumpulkan di sini supaya tab lain
    (Data Guru, Kebutuhan per Mapel, Master) tidak penuh. Scorecard di atas, panel aksi di bawah. */
-function KualitasDataTab({ guruList, yearGuru, yearRombel, masterList, settings, activeYear, onGoto }) {
+function KualitasDataTab({ guruList, yearGuru, yearRombel, masterList, settings, activeYear, onGoto, rombelList, tendikList, pengawasList }) {
   const guruData = guruList.data;
   const ringkas = useMemo(() => {
     const aktifTahun = (g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear && g.statusAktif !== "Non-Aktif";
@@ -7551,6 +7598,7 @@ function KualitasDataTab({ guruList, yearGuru, yearRombel, masterList, settings,
         </div>
       </Card>
       <KesiapanKabCard yearGuru={yearGuru} yearRombel={yearRombel} settings={settings} activeYear={activeYear} />
+      <KabkotaNormalizerCard guruList={guruList} rombelList={rombelList} tendikList={tendikList} pengawasList={pengawasList} masterList={masterList} />
       <div id="q-kepala-ganda" style={{ scrollMarginTop: "1rem" }}><KepalaGandaCard list={guruList} activeYear={activeYear} /></div>
       <div id="q-peg-ganda" style={{ scrollMarginTop: "1rem" }}><PegGandaCard list={guruList} activeYear={activeYear} /></div>
       <div id="q-kepala-mapel" style={{ scrollMarginTop: "1rem" }}><KepalaMadrasahMapelPanel guruData={guruList.data} setGuruData={guruList.setData} settings={settings} /></div>
