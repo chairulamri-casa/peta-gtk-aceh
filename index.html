@@ -7533,12 +7533,19 @@ function TabelRekon({ rows, mode, total }) {
     </div>
   );
 }
+function editDist(a, b) {
+  a = a || ""; b = b || ""; const m = a.length, n = b.length;
+  if (!m) return n; if (!n) return m; if (Math.abs(m - n) > 3) return 99;
+  let prev = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) { const cur = [i]; for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
+  return prev[n];
+}
 function TabelRekonBelum({ rows, total }) {
   if (!rows.length) return <p className="text-xs text-emerald-700 p-2">Tidak ada — bersih. 🎉</p>;
   return (
     <div className="overflow-x-auto max-h-96 overflow-y-auto">
       <table className="w-full text-xs"><thead className="bg-stone-50 sticky top-0"><tr className="text-left text-stone-500"><th className="p-1.5">NSM (EMIS)</th><th className="p-1.5">Madrasah</th><th className="p-1.5">Kab/Kota</th><th className="p-1.5">Keterangan</th></tr></thead>
-      <tbody>{rows.map((r, i) => (<tr key={i} className="border-t"><td className="p-1.5 font-mono text-[10px]">{r.nsm}</td><td className="p-1.5">{r.nama}</td><td className="p-1.5">{r.kabkota}</td><td className="p-1.5">{r.cocokPeta ? <span className="text-amber-700">NSM berubah — di PETA: {r.cocokPeta.nsm || "(kosong)"}</span> : <span className="text-emerald-700">Baru</span>}</td></tr>))}</tbody></table>
+      <tbody>{rows.map((r, i) => (<tr key={i} className="border-t"><td className="p-1.5 font-mono text-[10px]">{r.nsm}</td><td className="p-1.5">{r.nama}</td><td className="p-1.5">{r.kabkota}</td><td className="p-1.5">{r.cocokPeta ? <span className="text-amber-700">NSM berubah — di PETA: {r.cocokPeta.nsm || "(kosong)"}</span> : r.miripPeta ? <span className="text-amber-700">Mungkin sama: {r.miripPeta.nama}</span> : <span className="text-emerald-700">Baru</span>}</td></tr>))}</tbody></table>
       {total > rows.length && <p className="text-[11px] text-stone-400 mt-1">Menampilkan {fmtNum(rows.length)} dari {fmtNum(total)}. Unduh Excel untuk daftar lengkap.</p>}
     </div>
   );
@@ -7578,20 +7585,29 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
       if (e.stat) { if (statPeta(m) !== e.stat) statusBeda++; else if (!eksplisitPeta(m)) belumEksplisit++; }
       if (e.jen && m.jenjang && normJ(m.jenjang) !== e.jen) jenjangBeda++;
     });
-    // Cocokkan nama antara "Hanya di EMIS" (belum) dan "Hanya di PETA" (asing): nama sama + kab sama = NSM berubah.
+    // Pass 1 — nama sama persis + kab sama = NSM berubah.
     const asingByKey = new Map();
     asing.forEach((m) => { const ci = intiNama(m.nama, m.kabkota); if (ci.length < 3) return; const key = norm(m.kabkota) + "|" + ci; (asingByKey.get(key) || asingByKey.set(key, []).get(key)).push(m); });
     const usedAsing = new Set();
     belum.forEach((r) => {
-      r.cocokPeta = null;
+      r.cocokPeta = null; r.miripPeta = null;
       const ci = intiNama(r.nama, r.kabkota); if (ci.length < 3) return;
       const cands = asingByKey.get(norm(r.kabkota) + "|" + ci);
       if (cands) { const m = cands.find((x) => !usedAsing.has(x.id)); if (m) { r.cocokPeta = m; usedAsing.add(m.id); } }
     });
+    // Pass 2 — nama mirip (beda ejaan tipis) + kab sama = mungkin NSM berubah (ditandai saja).
+    const sisaByKab = {}; asing.forEach((m) => { if (usedAsing.has(m.id)) return; (sisaByKab[norm(m.kabkota)] = sisaByKab[norm(m.kabkota)] || []).push(m); });
+    belum.filter((r) => !r.cocokPeta).forEach((r) => {
+      const ci = intiNama(r.nama, r.kabkota); if (ci.length < 4) return;
+      let best = null, bestD = 99;
+      (sisaByKab[norm(r.kabkota)] || []).forEach((m) => { if (usedAsing.has(m.id)) return; const cj = intiNama(m.nama, m.kabkota); if (cj.length < 4) return; const d = editDist(ci, cj); if (d > 0 && d < bestD) { bestD = d; best = m; } });
+      if (best && bestD <= 2) { r.miripPeta = best; r.miripD = bestD; usedAsing.add(best.id); }
+    });
     const nsmBerubah = belum.filter((r) => r.cocokPeta);
-    const benarBaru = belum.filter((r) => !r.cocokPeta);
+    const mirip = belum.filter((r) => r.miripPeta);
+    const benarBaru = belum.filter((r) => !r.cocokPeta && !r.miripPeta);
     const petaYatim = asing.filter((m) => !usedAsing.has(m.id));
-    return { belum, asing, cocok, emisN: emisMap.size, petaN: petaMap.size, emisLU, statusBeda, belumEksplisit, jenjangBeda, nsmBerubah, benarBaru, petaYatim };
+    return { belum, asing, cocok, emisN: emisMap.size, petaN: petaMap.size, emisLU, statusBeda, belumEksplisit, jenjangBeda, nsmBerubah, mirip, benarBaru, petaYatim };
   }, [emisRows, masterList]);
   const perbaikiStatus = () => {
     if (!hasil || !hasil.statusBeda) return;
@@ -7626,6 +7642,11 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
     setMasterList(masterList.map((x) => (peta.has(x.id) ? { ...x, nsmLama: x.nsm, nsm: peta.get(x.id) } : x)));
     setPesan(`${hasil.nsmBerubah.length} NSM diperbarui sesuai EMIS (NSM lama disimpan di kolom nsmLama).`);
     setEmisRows(null);
+  };
+  const perbaruiSatuNsm = (petaRow, nsmBaru) => {
+    if (!window.confirm(`Perbarui NSM "${petaRow.nama}" di Master menjadi ${nsmBaru} (dari EMIS)? NSM lama (${petaRow.nsm || "kosong"}) disimpan di nsmLama.`)) return;
+    setMasterList(masterList.map((x) => (x.id === petaRow.id ? { ...x, nsmLama: x.nsm, nsm: nsmBaru } : x)));
+    setPesan(`NSM "${petaRow.nama}" diperbarui menjadi ${nsmBaru}. (Pasangan ini kini akan terbaca cocok.)`);
   };
   const ekspor = (rows, mode) => exportData(rows, `Rekonsiliasi_Madrasah_${mode}_${ymdLokal(new Date())}.xlsx`, (r) => ({ NSM: r.nsm, Madrasah: r.nama, "Kab/Kota": r.kabkota, Status: mode === "HanyaDiPETA" ? (r.jenisSekolah || "") : (r.status || "") }));
   return (
@@ -7663,12 +7684,26 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
           </div>
           {tab === "belum" ? (
             <div className="mt-2">
-              <p className="text-[11px] text-stone-500 mb-1"><strong>{fmtNum(hasil.nsmBerubah.length)}</strong> kemungkinan NSM berubah (nama sama dengan madrasah di PETA) · <strong>{fmtNum(hasil.benarBaru.length)}</strong> benar-benar baru.</p>
+              <p className="text-[11px] text-stone-500 mb-1"><strong>{fmtNum(hasil.nsmBerubah.length)}</strong> NSM berubah (nama sama) · <strong>{fmtNum(hasil.mirip.length)}</strong> mungkin sama (beda ejaan — cek) · <strong>{fmtNum(hasil.benarBaru.length)}</strong> benar-benar baru.</p>
               <div className="flex gap-2 mb-2 flex-wrap">
                 <button onClick={() => ekspor(hasil.belum, "HanyaDiEMIS")} disabled={!hasil.belum.length} className="px-2.5 py-1 text-xs rounded border border-stone-300 hover:bg-stone-50 disabled:opacity-40">Unduh Excel</button>
                 {hasil.nsmBerubah.length > 0 && <button onClick={perbaruiNsmCocok} className="px-2.5 py-1 text-xs rounded border border-amber-300 text-amber-800 hover:bg-amber-50">Perbarui NSM ({fmtNum(hasil.nsmBerubah.length)})</button>}
                 {hasil.benarBaru.length > 0 && <button onClick={tambahBaru} className="px-2.5 py-1 text-xs rounded bg-[#0B4D3E] text-white hover:bg-[#0d5c4a]">Tambahkan baru ({fmtNum(hasil.benarBaru.length)})</button>}
               </div>
+              {hasil.mirip.length > 0 && (
+                <div className="mb-2 p-2.5 rounded-lg border border-amber-300 bg-amber-50 text-[11px] text-amber-900">
+                  <p className="font-medium">⚠ {fmtNum(hasil.mirip.length)} madrasah mungkin sama (beda ejaan tipis) — periksa sebelum menambah baru:</p>
+                  <div className="mt-1 space-y-1">
+                    {hasil.mirip.map((r, i) => (
+                      <div key={i} className="flex flex-wrap items-center gap-2">
+                        <span>EMIS: <strong>{r.nama}</strong> (NSM {r.nsm}) ↔ PETA: <strong>{r.miripPeta.nama}</strong> (NSM {r.miripPeta.nsm || "kosong"})</span>
+                        <button onClick={() => perbaruiSatuNsm(r.miripPeta, r.nsm)} className="px-2 py-0.5 rounded border border-amber-400 bg-white hover:bg-amber-100">Perbarui NSM ini</button>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="mt-1 text-amber-700">Kalau pasangannya memang madrasah yang sama, klik "Perbarui NSM ini" (NSM lama disimpan). Kalau beda, abaikan — ia tetap terhitung baru.</p>
+                </div>
+              )}
               <TabelRekonBelum rows={hasil.belum.slice(0, 300)} total={hasil.belum.length} />
             </div>
           ) : (
