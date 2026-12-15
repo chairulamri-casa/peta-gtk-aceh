@@ -7550,6 +7550,19 @@ function TabelRekonBelum({ rows, total }) {
     </div>
   );
 }
+function TabelRekonPeta({ rows, total, dupInfo, onHapus }) {
+  if (!rows.length) return <p className="text-xs text-emerald-700 p-2">Tidak ada — bersih. 🎉</p>;
+  return (
+    <div className="overflow-x-auto max-h-96 overflow-y-auto">
+      <table className="w-full text-xs"><thead className="bg-stone-50 sticky top-0"><tr className="text-left text-stone-500"><th className="p-1.5">NSM (PETA)</th><th className="p-1.5">Madrasah</th><th className="p-1.5">Kab/Kota</th><th className="p-1.5">Keterangan</th><th className="p-1.5"></th></tr></thead>
+      <tbody>{rows.map((m, i) => { const dup = dupInfo.get(m.id); return (
+        <tr key={i} className="border-t"><td className="p-1.5 font-mono text-[10px]">{m.nsm || "(kosong)"}</td><td className="p-1.5">{m.nama}</td><td className="p-1.5">{m.kabkota}</td>
+        <td className="p-1.5">{dup ? <span className="text-rose-700">Duplikat — versi EMIS: NSM {dup.nsm}</span> : <span className="text-stone-500">Tidak ada di EMIS</span>}</td>
+        <td className="p-1.5"><button onClick={() => onHapus(m)} className="px-2 py-0.5 rounded border border-rose-300 text-rose-700 hover:bg-rose-50 whitespace-nowrap">Hapus</button></td></tr>); })}</tbody></table>
+      {total > rows.length && <p className="text-[11px] text-stone-400 mt-1">Menampilkan {fmtNum(rows.length)} dari {fmtNum(total)}. Unduh Excel untuk daftar lengkap.</p>}
+    </div>
+  );
+}
 function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
   const [emisRows, setEmisRows] = useState(null);
   const [pesan, setPesan] = useState("");
@@ -7607,7 +7620,12 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
     const mirip = belum.filter((r) => r.miripPeta);
     const benarBaru = belum.filter((r) => !r.cocokPeta && !r.miripPeta);
     const petaYatim = asing.filter((m) => !usedAsing.has(m.id));
-    return { belum, asing, cocok, emisN: emisMap.size, petaN: petaMap.size, emisLU, statusBeda, belumEksplisit, jenjangBeda, nsmBerubah, mirip, benarBaru, petaYatim };
+    // Deteksi kemungkinan duplikat di "Hanya di PETA": ada madrasah lain di Master dgn nama sama (kab sama) yang NSM-nya cocok EMIS.
+    const masterByName = {};
+    masterList.forEach((m) => { const ci = intiNama(m.nama, m.kabkota); if (ci.length < 3) return; const key = norm(m.kabkota) + "|" + ci; (masterByName[key] = masterByName[key] || []).push(m); });
+    const dupInfo = new Map();
+    asing.forEach((m) => { const ci = intiNama(m.nama, m.kabkota); if (ci.length < 3) return; const grp = masterByName[norm(m.kabkota) + "|" + ci] || []; const lain = grp.find((x) => x.id !== m.id && emisMap.has(digit(x.nsm))); if (lain) dupInfo.set(m.id, lain); });
+    return { belum, asing, cocok, emisN: emisMap.size, petaN: petaMap.size, emisLU, statusBeda, belumEksplisit, jenjangBeda, nsmBerubah, mirip, benarBaru, petaYatim, dupInfo, dupCount: dupInfo.size };
   }, [emisRows, masterList]);
   const perbaikiStatus = () => {
     if (!hasil || !hasil.statusBeda) return;
@@ -7633,7 +7651,6 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
     if (!window.confirm(`Tambahkan ${hasil.benarBaru.length} madrasah BARU ke Master (yang namanya tidak ada di PETA)? Jenjang & status bisa dilengkapi kemudian.`)) return;
     setMasterList([...masterList, ...hasil.benarBaru.map(rowBaru)]);
     setPesan(`${hasil.benarBaru.length} madrasah baru ditambahkan ke Master. Lengkapi NPSN & akreditasi lewat tabel Master.`);
-    setEmisRows(null);
   };
   const perbaruiNsmCocok = () => {
     if (!hasil || !hasil.nsmBerubah.length) return;
@@ -7641,12 +7658,23 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
     const peta = new Map(hasil.nsmBerubah.map((r) => [r.cocokPeta.id, r.nsm]));
     setMasterList(masterList.map((x) => (peta.has(x.id) ? { ...x, nsmLama: x.nsm, nsm: peta.get(x.id) } : x)));
     setPesan(`${hasil.nsmBerubah.length} NSM diperbarui sesuai EMIS (NSM lama disimpan di kolom nsmLama).`);
-    setEmisRows(null);
   };
   const perbaruiSatuNsm = (petaRow, nsmBaru) => {
     if (!window.confirm(`Perbarui NSM "${petaRow.nama}" di Master menjadi ${nsmBaru} (dari EMIS)? NSM lama (${petaRow.nsm || "kosong"}) disimpan di nsmLama.`)) return;
     setMasterList(masterList.map((x) => (x.id === petaRow.id ? { ...x, nsmLama: x.nsm, nsm: nsmBaru } : x)));
     setPesan(`NSM "${petaRow.nama}" diperbarui menjadi ${nsmBaru}. (Pasangan ini kini akan terbaca cocok.)`);
+  };
+  const hapusMaster = (m) => {
+    if (!window.confirm(`Hapus "${m.nama}" (NSM ${m.nsm || "kosong"}) dari Master Madrasah? Baris madrasah ini akan dihapus.`)) return;
+    setMasterList(masterList.filter((x) => x.id !== m.id));
+    setPesan(`"${m.nama}" dihapus dari Master.`);
+  };
+  const hapusDuplikat = () => {
+    if (!hasil || !hasil.dupCount) return;
+    const ids = new Set([...hasil.dupInfo.keys()]);
+    if (!window.confirm(`Hapus ${ids.size} madrasah yang terdeteksi DUPLIKAT (ada versi lain di Master dengan NSM yang cocok EMIS) dari Master Madrasah?`)) return;
+    setMasterList(masterList.filter((x) => !ids.has(x.id)));
+    setPesan(`${ids.size} duplikat dihapus dari Master.`);
   };
   const ekspor = (rows, mode) => exportData(rows, `Rekonsiliasi_Madrasah_${mode}_${ymdLokal(new Date())}.xlsx`, (r) => ({ NSM: r.nsm, Madrasah: r.nama, "Kab/Kota": r.kabkota, Status: mode === "HanyaDiPETA" ? (r.jenisSekolah || "") : (r.status || "") }));
   return (
@@ -7708,8 +7736,12 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
             </div>
           ) : (
             <div className="mt-2">
-              <button onClick={() => ekspor(hasil.asing, "HanyaDiPETA")} disabled={!hasil.asing.length} className="px-2.5 py-1 text-xs rounded border border-stone-300 hover:bg-stone-50 disabled:opacity-40 mb-2">Unduh Excel</button>
-              <TabelRekon rows={hasil.asing.slice(0, 300)} mode="asing" total={hasil.asing.length} />
+              <p className="text-[11px] text-stone-500 mb-1"><strong>{fmtNum(hasil.dupCount)}</strong> kemungkinan duplikat (ada versi lain ber-NSM EMIS) · <strong>{fmtNum(hasil.asing.length - hasil.dupCount)}</strong> lainnya (madrasah tutup / NSM salah ketik).</p>
+              <div className="flex gap-2 mb-2 flex-wrap">
+                <button onClick={() => ekspor(hasil.asing, "HanyaDiPETA")} disabled={!hasil.asing.length} className="px-2.5 py-1 text-xs rounded border border-stone-300 hover:bg-stone-50 disabled:opacity-40">Unduh Excel</button>
+                {hasil.dupCount > 0 && <button onClick={hapusDuplikat} className="px-2.5 py-1 text-xs rounded border border-rose-300 text-rose-700 hover:bg-rose-50">Hapus duplikat ({fmtNum(hasil.dupCount)})</button>}
+              </div>
+              <TabelRekonPeta rows={hasil.asing.slice(0, 300)} total={hasil.asing.length} dupInfo={hasil.dupInfo} onHapus={hapusMaster} />
             </div>
           )}
         </>
