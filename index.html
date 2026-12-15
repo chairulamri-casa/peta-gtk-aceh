@@ -7533,6 +7533,16 @@ function TabelRekon({ rows, mode, total }) {
     </div>
   );
 }
+function TabelRekonBelum({ rows, total }) {
+  if (!rows.length) return <p className="text-xs text-emerald-700 p-2">Tidak ada — bersih. 🎉</p>;
+  return (
+    <div className="overflow-x-auto max-h-96 overflow-y-auto">
+      <table className="w-full text-xs"><thead className="bg-stone-50 sticky top-0"><tr className="text-left text-stone-500"><th className="p-1.5">NSM (EMIS)</th><th className="p-1.5">Madrasah</th><th className="p-1.5">Kab/Kota</th><th className="p-1.5">Keterangan</th></tr></thead>
+      <tbody>{rows.map((r, i) => (<tr key={i} className="border-t"><td className="p-1.5 font-mono text-[10px]">{r.nsm}</td><td className="p-1.5">{r.nama}</td><td className="p-1.5">{r.kabkota}</td><td className="p-1.5">{r.cocokPeta ? <span className="text-amber-700">NSM berubah — di PETA: {r.cocokPeta.nsm || "(kosong)"}</span> : <span className="text-emerald-700">Baru</span>}</td></tr>))}</tbody></table>
+      {total > rows.length && <p className="text-[11px] text-stone-400 mt-1">Menampilkan {fmtNum(rows.length)} dari {fmtNum(total)}. Unduh Excel untuk daftar lengkap.</p>}
+    </div>
+  );
+}
 function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
   const [emisRows, setEmisRows] = useState(null);
   const [pesan, setPesan] = useState("");
@@ -7546,6 +7556,14 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
   };
   const normJ = (j) => ({ MI: "MI", MTS: "MTs", MTSN: "MTs", MA: "MA", MAN: "MA", MAK: "MAK", RA: "RA" }[String(j || "").toUpperCase().trim()] || "");
   const statEmis = (s) => (/negeri/i.test(s) ? "Negeri" : /swasta/i.test(s) ? "Swasta" : "");
+  // Status efektif PETA — persis cara aplikasi (buatCekNegeri): pakai jenisSekolah kalau memang
+  // berisi Negeri/Swasta, kalau tidak tebak dari pola nama madrasah.
+  const statPeta = (m) => { const js = norm(m.jenisSekolah); return js.includes("negeri") ? "Negeri" : js.includes("swasta") ? "Swasta" : (POLA_NAMA_NEGERI.test((m.nama || "").trim()) ? "Negeri" : "Swasta"); };
+  const eksplisitPeta = (m) => { const js = norm(m.jenisSekolah); return js.includes("negeri") || js.includes("swasta"); };
+  // Inti nama madrasah untuk pencocokan: buang jenjang/status & nama kab/kota supaya "MTs Swasta Pasie Raja"
+  // cocok dengan "MTsS Pasie Raja".
+  const STOP_NAMA = /\b(mi|min|mis|mts|mtsn|mtss|ma|man|mas|mak|makn|ra|ran|madrasah|ibtidaiyah|tsanawiyah|aliyah|raudhatul|athfal|swasta|negeri|terpadu|islam)\b/g;
+  const intiNama = (nama, kab) => { let s = " " + norm(nama) + " "; norm(kab).split(/\s+/).forEach((w) => { if (w.length > 2) s = s.replace(new RegExp("\\b" + w.replace(/[^a-z0-9]/g, "") + "\\b", "g"), " "); }); return s.replace(STOP_NAMA, " ").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim(); };
   const hasil = useMemo(() => {
     if (!emisRows) return null;
     const emisMap = new Map(); emisRows.forEach((r) => { if (r.nsm) emisMap.set(r.nsm, r); });
@@ -7554,27 +7572,59 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
     const belum = [...emisMap.values()].filter((r) => !petaMap.has(r.nsm)).sort((a, b) => (a.kabkota || "").localeCompare(b.kabkota || ""));
     const asing = [...petaMap.values()].filter((m) => !emisMap.has(digit(m.nsm))).sort((a, b) => (a.kabkota || "").localeCompare(b.kabkota || ""));
     const cocok = [...emisMap.keys()].filter((k) => petaMap.has(k)).length;
-    let statusKosong = 0, jenjangKosong = 0, statusBeda = 0;
-    masterList.forEach((m) => { const e = emisLU.get(digit(m.nsm)); if (!e) return; if (e.stat && !m.jenisSekolah) statusKosong++; else if (e.stat && m.jenisSekolah && m.jenisSekolah !== e.stat) statusBeda++; if (e.jen && !m.jenjang) jenjangKosong++; });
-    return { belum, asing, cocok, emisN: emisMap.size, petaN: petaMap.size, emisLU, statusKosong, jenjangKosong, statusBeda };
+    let statusBeda = 0, belumEksplisit = 0, jenjangBeda = 0;
+    masterList.forEach((m) => {
+      const e = emisLU.get(digit(m.nsm)); if (!e) return;
+      if (e.stat) { if (statPeta(m) !== e.stat) statusBeda++; else if (!eksplisitPeta(m)) belumEksplisit++; }
+      if (e.jen && m.jenjang && normJ(m.jenjang) !== e.jen) jenjangBeda++;
+    });
+    // Cocokkan nama antara "Hanya di EMIS" (belum) dan "Hanya di PETA" (asing): nama sama + kab sama = NSM berubah.
+    const asingByKey = new Map();
+    asing.forEach((m) => { const ci = intiNama(m.nama, m.kabkota); if (ci.length < 3) return; const key = norm(m.kabkota) + "|" + ci; (asingByKey.get(key) || asingByKey.set(key, []).get(key)).push(m); });
+    const usedAsing = new Set();
+    belum.forEach((r) => {
+      r.cocokPeta = null;
+      const ci = intiNama(r.nama, r.kabkota); if (ci.length < 3) return;
+      const cands = asingByKey.get(norm(r.kabkota) + "|" + ci);
+      if (cands) { const m = cands.find((x) => !usedAsing.has(x.id)); if (m) { r.cocokPeta = m; usedAsing.add(m.id); } }
+    });
+    const nsmBerubah = belum.filter((r) => r.cocokPeta);
+    const benarBaru = belum.filter((r) => !r.cocokPeta);
+    const petaYatim = asing.filter((m) => !usedAsing.has(m.id));
+    return { belum, asing, cocok, emisN: emisMap.size, petaN: petaMap.size, emisLU, statusBeda, belumEksplisit, jenjangBeda, nsmBerubah, benarBaru, petaYatim };
   }, [emisRows, masterList]);
-  const lengkapiKosong = () => {
-    if (!hasil) return;
-    if (!window.confirm(`Lengkapi dari EMIS yang MASIH KOSONG saja: ${hasil.statusKosong} status Negeri/Swasta dan ${hasil.jenjangKosong} jenjang. Data yang sudah terisi tidak diubah. Lanjut?`)) return;
-    setMasterList(masterList.map((m) => { const e = hasil.emisLU.get(digit(m.nsm)); if (!e) return m; const p = {}; if (e.stat && !m.jenisSekolah) p.jenisSekolah = e.stat; if (e.jen && !m.jenjang) p.jenjang = e.jen; return Object.keys(p).length ? { ...m, ...p } : m; }));
-    setPesan(`Selesai: ${hasil.statusKosong} status dan ${hasil.jenjangKosong} jenjang yang kosong dilengkapi dari EMIS. Kolom lain tidak diubah.`);
-  };
-  const timpaBeda = () => {
+  const perbaikiStatus = () => {
     if (!hasil || !hasil.statusBeda) return;
-    if (!window.confirm(`TIMPA status ${hasil.statusBeda} madrasah yang berbeda dengan EMIS (status lama diganti status EMIS)? Hanya kolom Negeri/Swasta yang diubah. Lanjut?`)) return;
-    setMasterList(masterList.map((m) => { const e = hasil.emisLU.get(digit(m.nsm)); if (!e || !e.stat || !m.jenisSekolah || m.jenisSekolah === e.stat) return m; return { ...m, jenisSekolah: e.stat }; }));
-    setPesan(`Selesai: ${hasil.statusBeda} status Negeri/Swasta disamakan dengan EMIS.`);
+    if (!window.confirm(`Perbaiki status Negeri/Swasta ${hasil.statusBeda} madrasah yang EFEKTIFNYA berbeda dengan EMIS? Hanya kolom status yang diubah (disetel sesuai EMIS). Lanjut?`)) return;
+    setMasterList(masterList.map((m) => { const e = hasil.emisLU.get(digit(m.nsm)); if (!e || !e.stat || statPeta(m) === e.stat) return m; return { ...m, jenisSekolah: e.stat }; }));
+    setPesan(`Selesai: ${hasil.statusBeda} status Negeri/Swasta disetel sesuai EMIS. Kolom lain tidak diubah.`);
   };
-  const tambahKeMaster = () => {
-    if (!hasil || !hasil.belum.length) return;
-    if (!window.confirm(`Tambahkan ${hasil.belum.length} madrasah (hanya ada di EMIS) ke Master? Jenjang & status bisa dilengkapi kemudian.`)) return;
-    setMasterList([...masterList, ...hasil.belum.map((r) => ({ ...emptyMasterMadrasah(), nsm: r.nsm, nama: r.nama, kabkota: r.kabkota, jenjang: r.jenjang || jenjangDariNamaMadrasah(r.nama) || "", jenisSekolah: /swasta/i.test(r.status) ? "Swasta" : /negeri/i.test(r.status) || /^(MIN|MTSN|MAN|MAKN|RAN)\b/i.test(r.nama) ? "Negeri" : "Swasta", sumber: "Rekonsiliasi EMIS" }))]);
-    setPesan(`${hasil.belum.length} madrasah ditambahkan ke Master. Lengkapi NPSN, jenjang & akreditasi lewat tabel Master.`);
+  const eksplisitkanStatus = () => {
+    if (!hasil || !hasil.belumEksplisit) return;
+    if (!window.confirm(`Tuliskan status Negeri/Swasta secara eksplisit dari EMIS untuk ${hasil.belumEksplisit} madrasah (yang selama ini hanya ditebak dari nama, dan sudah sesuai EMIS)? Status efektifnya tidak berubah, hanya jadi tersimpan pasti. Lanjut?`)) return;
+    setMasterList(masterList.map((m) => { const e = hasil.emisLU.get(digit(m.nsm)); if (!e || !e.stat || statPeta(m) !== e.stat || eksplisitPeta(m)) return m; return { ...m, jenisSekolah: e.stat }; }));
+    setPesan(`Selesai: status ${hasil.belumEksplisit} madrasah kini tersimpan eksplisit (Negeri/Swasta) sesuai EMIS.`);
+  };
+  const perbaikiJenjang = () => {
+    if (!hasil || !hasil.jenjangBeda) return;
+    if (!window.confirm(`Perbaiki jenjang ${hasil.jenjangBeda} madrasah yang berbeda dengan EMIS? Hanya kolom jenjang yang diubah. Lanjut?`)) return;
+    setMasterList(masterList.map((m) => { const e = hasil.emisLU.get(digit(m.nsm)); if (!e || !e.jen || !m.jenjang || normJ(m.jenjang) === e.jen) return m; return { ...m, jenjang: e.jen }; }));
+    setPesan(`Selesai: ${hasil.jenjangBeda} jenjang disetel sesuai EMIS.`);
+  };
+  const rowBaru = (r) => ({ ...emptyMasterMadrasah(), nsm: r.nsm, nama: r.nama, kabkota: r.kabkota, jenjang: r.jenjang || jenjangDariNamaMadrasah(r.nama) || "", jenisSekolah: /swasta/i.test(r.status) ? "Swasta" : /negeri/i.test(r.status) || /^(MIN|MTSN|MAN|MAKN|RAN)\b/i.test(r.nama) ? "Negeri" : "Swasta", sumber: "Rekonsiliasi EMIS" });
+  const tambahBaru = () => {
+    if (!hasil || !hasil.benarBaru.length) return;
+    if (!window.confirm(`Tambahkan ${hasil.benarBaru.length} madrasah BARU ke Master (yang namanya tidak ada di PETA)? Jenjang & status bisa dilengkapi kemudian.`)) return;
+    setMasterList([...masterList, ...hasil.benarBaru.map(rowBaru)]);
+    setPesan(`${hasil.benarBaru.length} madrasah baru ditambahkan ke Master. Lengkapi NPSN & akreditasi lewat tabel Master.`);
+    setEmisRows(null);
+  };
+  const perbaruiNsmCocok = () => {
+    if (!hasil || !hasil.nsmBerubah.length) return;
+    if (!window.confirm(`Perbarui NSM ${hasil.nsmBerubah.length} madrasah di Master sesuai EMIS (nama sama, NSM berbeda — kemungkinan NSM berubah)? NSM lama disimpan di kolom nsmLama. Lanjut?`)) return;
+    const peta = new Map(hasil.nsmBerubah.map((r) => [r.cocokPeta.id, r.nsm]));
+    setMasterList(masterList.map((x) => (peta.has(x.id) ? { ...x, nsmLama: x.nsm, nsm: peta.get(x.id) } : x)));
+    setPesan(`${hasil.nsmBerubah.length} NSM diperbarui sesuai EMIS (NSM lama disimpan di kolom nsmLama).`);
     setEmisRows(null);
   };
   const ekspor = (rows, mode) => exportData(rows, `Rekonsiliasi_Madrasah_${mode}_${ymdLokal(new Date())}.xlsx`, (r) => ({ NSM: r.nsm, Madrasah: r.nama, "Kab/Kota": r.kabkota, Status: mode === "HanyaDiPETA" ? (r.jenisSekolah || "") : (r.status || "") }));
@@ -7596,16 +7646,16 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
             <div className={`rounded-lg border p-3 ${hasil.asing.length ? "bg-rose-50 border-rose-200 text-rose-800" : "bg-emerald-50 border-emerald-200 text-emerald-800"}`}><p className="text-[11px]">Hanya di PETA (tak ada di EMIS)</p><p className="text-xl font-bold">{fmtNum(hasil.asing.length)}</p></div>
           </div>
           <p className="text-[11px] text-stone-500 mt-2">Cocok: {fmtNum(hasil.cocok)} madrasah. "Hanya di EMIS" biasanya madrasah tanpa guru aktif / baru yang belum tertarik; "Hanya di PETA" perlu dicek (NSM keliru atau madrasah sudah tidak aktif).</p>
-          {(hasil.statusKosong > 0 || hasil.jenjangKosong > 0 || hasil.statusBeda > 0) && (
-            <div className="mt-3 p-3 rounded-lg border border-emerald-200 bg-emerald-50/50">
-              <p className="text-xs font-medium text-emerald-900">Samakan Status & Jenjang dari EMIS (hanya untuk madrasah yang cocok)</p>
-              <p className="text-[11px] text-stone-600 mt-0.5">Dari EMIS: <strong>{fmtNum(hasil.statusKosong)}</strong> status Negeri/Swasta kosong & <strong>{fmtNum(hasil.jenjangKosong)}</strong> jenjang kosong bisa dilengkapi. {hasil.statusBeda > 0 && <>Ada <strong>{fmtNum(hasil.statusBeda)}</strong> status yang berbeda dengan EMIS.</>} Hanya kolom status & jenjang yang disentuh — data lain tidak berubah.</p>
-              <div className="flex gap-2 mt-2 flex-wrap">
-                <button onClick={lengkapiKosong} disabled={!hasil.statusKosong && !hasil.jenjangKosong} className="px-2.5 py-1 text-xs rounded bg-[#0B4D3E] text-white hover:bg-[#0d5c4a] disabled:opacity-40">Lengkapi yang kosong ({fmtNum(hasil.statusKosong + hasil.jenjangKosong)})</button>
-                {hasil.statusBeda > 0 && <button onClick={timpaBeda} className="px-2.5 py-1 text-xs rounded border border-amber-300 text-amber-800 hover:bg-amber-50">Timpa status berbeda ({fmtNum(hasil.statusBeda)})</button>}
-              </div>
+          <div className="mt-3 p-3 rounded-lg border border-emerald-200 bg-emerald-50/50">
+            <p className="text-xs font-medium text-emerald-900">Samakan Status & Jenjang dari EMIS (madrasah yang cocok)</p>
+            <p className="text-[11px] text-stone-600 mt-0.5">Status efektif PETA dibandingkan dengan cara yang sama seperti aplikasi (pakai jenisSekolah bila terisi, selain itu ditebak dari nama). Hanya kolom status & jenjang yang disentuh — data lain tidak berubah.</p>
+            <div className="flex gap-2 mt-2 flex-wrap">
+              {hasil.statusBeda > 0 && <button onClick={perbaikiStatus} className="px-2.5 py-1 text-xs rounded bg-[#0B4D3E] text-white hover:bg-[#0d5c4a]">Perbaiki status berbeda ({fmtNum(hasil.statusBeda)})</button>}
+              {hasil.jenjangBeda > 0 && <button onClick={perbaikiJenjang} className="px-2.5 py-1 text-xs rounded border border-amber-300 text-amber-800 hover:bg-amber-50">Perbaiki jenjang berbeda ({fmtNum(hasil.jenjangBeda)})</button>}
+              {hasil.belumEksplisit > 0 && <button onClick={eksplisitkanStatus} className="px-2.5 py-1 text-xs rounded border border-stone-300 hover:bg-stone-50">Tulis status eksplisit ({fmtNum(hasil.belumEksplisit)})</button>}
             </div>
-          )}
+            {hasil.statusBeda === 0 && hasil.jenjangBeda === 0 && <p className="text-[11px] text-emerald-700 mt-1">Status Negeri/Swasta & jenjang efektif sudah sesuai EMIS. 👍{hasil.belumEksplisit > 0 && ` (${fmtNum(hasil.belumEksplisit)} madrasah statusnya masih ditebak dari nama — bisa ditulis eksplisit bila mau.)`}</p>}
+          </div>
           <div className="flex items-center gap-1 mt-3 border-b">
             {[["belum", `Hanya di EMIS (${hasil.belum.length})`], ["asing", `Hanya di PETA (${hasil.asing.length})`]].map(([v, l]) => (
               <button key={v} onClick={() => setTab(v)} className={`px-3 py-1.5 text-xs ${tab === v ? "border-b-2 border-[#0B4D3E] font-medium text-[#0B4D3E]" : "text-stone-500"}`}>{l}</button>
@@ -7613,11 +7663,13 @@ function RekonsiliasiMadrasahPanel({ masterList, setMasterList, activeYear }) {
           </div>
           {tab === "belum" ? (
             <div className="mt-2">
-              <div className="flex gap-2 mb-2">
+              <p className="text-[11px] text-stone-500 mb-1"><strong>{fmtNum(hasil.nsmBerubah.length)}</strong> kemungkinan NSM berubah (nama sama dengan madrasah di PETA) · <strong>{fmtNum(hasil.benarBaru.length)}</strong> benar-benar baru.</p>
+              <div className="flex gap-2 mb-2 flex-wrap">
                 <button onClick={() => ekspor(hasil.belum, "HanyaDiEMIS")} disabled={!hasil.belum.length} className="px-2.5 py-1 text-xs rounded border border-stone-300 hover:bg-stone-50 disabled:opacity-40">Unduh Excel</button>
-                <button onClick={tambahKeMaster} disabled={!hasil.belum.length} className="px-2.5 py-1 text-xs rounded border border-amber-300 text-amber-800 hover:bg-amber-50 disabled:opacity-40">Tambahkan ke Master ({hasil.belum.length})</button>
+                {hasil.nsmBerubah.length > 0 && <button onClick={perbaruiNsmCocok} className="px-2.5 py-1 text-xs rounded border border-amber-300 text-amber-800 hover:bg-amber-50">Perbarui NSM ({fmtNum(hasil.nsmBerubah.length)})</button>}
+                {hasil.benarBaru.length > 0 && <button onClick={tambahBaru} className="px-2.5 py-1 text-xs rounded bg-[#0B4D3E] text-white hover:bg-[#0d5c4a]">Tambahkan baru ({fmtNum(hasil.benarBaru.length)})</button>}
               </div>
-              <TabelRekon rows={hasil.belum.slice(0, 300)} mode="belum" total={hasil.belum.length} />
+              <TabelRekonBelum rows={hasil.belum.slice(0, 300)} total={hasil.belum.length} />
             </div>
           ) : (
             <div className="mt-2">
