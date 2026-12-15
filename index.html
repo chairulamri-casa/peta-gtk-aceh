@@ -7428,7 +7428,7 @@ function KualitasDataTab({ guruList, yearGuru, yearRombel, masterList, settings,
     guruData.forEach((g) => { if (!aktifTahun(g)) return; const k = digit(g.nsm); if (k && !nsmMaster.has(k)) nsmBelum.add(k); });
     const madrasahBelum = nsmBelum.size;
     const kepalaMengajar = findKepalaMadrasahDenganMapel(guruData, settings).length;
-    const jabatan = buildJabatanBerlebih(yearGuru || [], yearRombel || [], settings).length;
+    const jabatan = buildJabatanBerlebih(yearGuru || [], yearRombel || [], settings).rows.length;
     const rombelKurang = buildRombelKurang(yearRombel || []).length;
     let nrgBelum = 0, nrgMismatch = 0;
     guruData.forEach((g) => { if (!aktifTahun(g) || !g.emisSertifPada || !(g.kodeSertifikasi || g.bidangSertifikasi)) return; const s = statusNrgGuru(g); if (s.status === "belum") nrgBelum++; else if (!s.kodeCocok) nrgMismatch++; });
@@ -7446,7 +7446,7 @@ function KualitasDataTab({ guruList, yearGuru, yearRombel, masterList, settings,
     { id: "q-nrg-belum", goto: "q-nrg", label: "Belum ada NRG", n: ringkas.nrgBelum, tone: "slate", note: "informasi — sebagian normal (PPG baru)" },
   ];
   const toneCls = { rose: "bg-rose-50 border-rose-200 text-rose-800", amber: "bg-amber-50 border-amber-200 text-amber-900", emerald: "bg-emerald-50 border-emerald-200 text-emerald-800", slate: "bg-stone-50 border-stone-200 text-stone-700" };
-  const totalMasalah = ringkas.kepalaGanda + ringkas.pegGanda + ringkas.madrasahBelum + ringkas.kepalaMengajar + ringkas.jabatan + ringkas.rombelKurang + ringkas.nrgMismatch;
+  const totalMasalah = [ringkas.kepalaGanda, ringkas.pegGanda, ringkas.madrasahBelum, ringkas.kepalaMengajar, ringkas.jabatan, ringkas.rombelKurang, ringkas.nrgMismatch].reduce((s, x) => s + (Number(x) || 0), 0);
   const kePanel = (id) => { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
 
   return (
