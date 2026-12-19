@@ -4837,6 +4837,7 @@ function DataGuruTab({ list, settings, lockIdentity, masterList, activeYear }) {
       {!lockIdentity && <MapelJtmEmis4Card list={list} activeYear={activeYear} settings={settings} masterList={masterList} />}
       {!lockIdentity && <SertifikasiEmisImportCard list={list} activeYear={activeYear} />}
       {!lockIdentity && <CakupanSertifikasiCard list={list} activeYear={activeYear} />}
+      {!lockIdentity && <PantauanNrgTpgCard list={list} activeYear={activeYear} />}
       <div className="flex flex-wrap items-center gap-2 justify-between">
         <div className="flex flex-wrap gap-2 items-center flex-1">
           <div className="relative">
@@ -7620,6 +7621,44 @@ function CakupanSertifikasiCard({ list, activeYear }) {
               <p className="text-[10px] text-stone-400 mt-1">Mapel dengan guru belum bersertifikat terbanyak = prioritas usulan PPG. "Bidang studi" di sini = mapel yang diampu di PETA, bukan kode sertifikasi.</p>
             </div>
           )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/* ============================== PANTAUAN TPG: BERSERTIFIKAT 2025/26 BELUM NRG ==============================
+   Guru yang baru lulus sertifikasi (2025/2026) tetapi NRG-nya belum terbit di EMIS — belum bisa dibayar TPG. */
+function PantauanNrgTpgCard({ list, activeYear }) {
+  const [buka, setBuka] = useState(false);
+  const d = useMemo(() => {
+    const aktif = (list.data || []).filter((g) => (g.tahunAjaran || defaultTahunAjaran()) === activeYear && g.statusAktif !== "Non-Aktif");
+    const target = aktif.filter((g) => (g.kodeSertifikasi || g.bidangSertifikasi) && /20(25|26)/.test(String(g.tahunSertifikasi || "")) && statusNrgGuru(g).status === "belum");
+    const kabMap = {};
+    target.forEach((g) => { const k = kanonKab(g.kabkota); kabMap[k] = (kabMap[k] || 0) + 1; });
+    const perKab = Object.entries(kabMap).map(([kab, n]) => ({ kab, n })).sort((a, b) => b.n - a.n);
+    const th2026 = target.filter((g) => /2026/.test(String(g.tahunSertifikasi || ""))).length;
+    const th2025 = target.filter((g) => /2025/.test(String(g.tahunSertifikasi || "")) && !/2026/.test(String(g.tahunSertifikasi || ""))).length;
+    return { target, perKab, th2025, th2026 };
+  }, [list.data, activeYear]);
+  if (!d.target.length) return null;
+  const ekspor = () => exportData(d.target, `Pantauan_TPG_Bersertifikat_2025-26_Belum_NRG_${(activeYear || "").replace(/\//g, "-")}.xlsx`, (g) => ({ "Kab/Kota": kanonKab(g.kabkota), Madrasah: g.madrasah, NSM: g.nsm || "", Nama: g.nama, "NIP/NUPTK": g.nip || "", "PEG ID": g.pegId || "", "Status Kepegawaian": g.statusKepegawaian || "", "Kode Sertifikasi": g.kodeSertifikasi || "", "Bidang Studi Sertifikasi": g.bidangSertifikasi || "", "Tahun Sertifikasi": g.tahunSertifikasi || "", Mapel: g.mapel || "", NRG: "Belum terbit", "Data EMIS per": g.emisSertifPada || "" }));
+  return (
+    <Card className="p-4 border-sky-200">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="font-semibold font-display flex items-center gap-2"><Icon name="check" size={16} /> Pantauan TPG — Bersertifikat 2025/26, NRG belum terbit ({fmtNum(d.target.length)})</h3>
+          <p className="text-xs text-stone-500 mt-0.5 max-w-3xl">Guru yang <strong>baru lulus sertifikasi</strong> (sertifikasi 2026: {fmtNum(d.th2026)} · 2025: {fmtNum(d.th2025)}) tetapi <strong>NRG-nya belum terbit</strong> di EMIS. Mereka sudah bersertifikat, tapi <strong>belum bisa dibayarkan TPG</strong> sampai NRG terbit. Perbarui berkala lewat skrip re-pull di panel Status NRG.</p>
+        </div>
+        <div className="flex gap-2 flex-wrap">
+          <button onClick={() => setBuka((b) => !b)} className="px-3 py-1.5 text-xs rounded-lg border border-stone-300 hover:bg-stone-50">{buka ? "Sembunyikan" : "Rincian per kab"}</button>
+          <button onClick={ekspor} className="px-3 py-1.5 text-xs rounded-lg bg-[#0B4D3E] text-white hover:bg-[#0d5c4a] flex items-center gap-1"><Icon name="download" size={12} /> Unduh daftar (Excel)</button>
+        </div>
+      </div>
+      {buka && (
+        <div className="overflow-x-auto mt-3 max-h-80 overflow-y-auto">
+          <table className="w-full text-xs"><thead className="bg-stone-50 sticky top-0"><tr className="text-left text-stone-500"><th className="p-1.5">Kab/Kota</th><th className="p-1.5 text-right">Bersertifikat 2025/26 belum NRG</th></tr></thead>
+          <tbody>{d.perKab.map((r) => (<tr key={r.kab} className="border-t"><td className="p-1.5 font-medium">{r.kab}</td><td className="p-1.5 text-right text-sky-700">{fmtNum(r.n)}</td></tr>))}</tbody></table>
         </div>
       )}
     </Card>
